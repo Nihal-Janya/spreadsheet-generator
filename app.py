@@ -8,7 +8,7 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
@@ -17,16 +17,8 @@ from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, Tabl
 
 st.set_page_config(page_title="Spreadsheet", layout="wide")
 
-MAX_RANGE_EXPANSION = 50_000
-
-
-def canonical_key(value: str) -> tuple[str, int] | None:
-    cleaned = value.strip().lower()
-    match = re.match(r"^(.*?)(\d+)$", cleaned)
-    if not match:
-        return None
-    prefix, num_str = match.group(1), match.group(2)
-    return (prefix, int(num_str))
+HEADER_ROW_1 = "DEPARTMENT OF CHEMISTRY"
+HEADER_ROW_2 = "IMPROVEMENT CIE"
 
 
 def clean_cell_str(value) -> str:
@@ -35,262 +27,6 @@ def clean_cell_str(value) -> str:
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
     return str(value).strip()
-
-
-def split_top_level(expr: str, delimiters: tuple[str, ...] = (",", ";", "\n")) -> list[str]:
-    parts, current, depth = [], [], 0
-    for ch in expr:
-        if ch == "(":
-            depth += 1
-            current.append(ch)
-        elif ch == ")":
-            depth = max(0, depth - 1)
-            current.append(ch)
-        elif ch in delimiters and depth == 0:
-            chunk = "".join(current).strip()
-            if chunk:
-                parts.append(chunk)
-            current = []
-        else:
-            current.append(ch)
-    chunk = "".join(current).strip()
-    if chunk:
-        parts.append(chunk)
-    return parts
-
-
-def split_top_level_keyword(expr: str, keyword: str = "except") -> list[str]:
-    parts, current, depth = [], [], 0
-    i, n = 0, len(expr)
-    kw_len = len(keyword)
-    lower_expr = expr.lower()
-
-    while i < n:
-        ch = expr[i]
-        if ch == "(":
-            depth += 1
-            current.append(ch)
-            i += 1
-        elif ch == ")":
-            depth = max(0, depth - 1)
-            current.append(ch)
-            i += 1
-        elif (
-            depth == 0
-            and lower_expr[i : i + kw_len] == keyword
-            and (i == 0 or not expr[i - 1].isalnum())
-            and (i + kw_len == n or not expr[i + kw_len].isalnum())
-        ):
-            chunk = "".join(current).strip()
-            if chunk:
-                parts.append(chunk)
-            current = []
-            i += kw_len
-        else:
-            current.append(ch)
-            i += 1
-
-    chunk = "".join(current).strip()
-    if chunk:
-        parts.append(chunk)
-    return parts
-
-
-def split_paren_subtraction(chunk: str) -> tuple[str, list[str]]:
-    segments: list[str] = []
-    current: list[str] = []
-    depth = 0
-    saw_close_paren = False
-    i, n = 0, len(chunk)
-
-    while i < n:
-        ch = chunk[i]
-        if ch == "(":
-            depth += 1
-            saw_close_paren = False
-            current.append(ch)
-        elif ch == ")":
-            depth = max(0, depth - 1)
-            if depth == 0:
-                saw_close_paren = True
-            current.append(ch)
-        elif ch == "-" and depth == 0 and saw_close_paren:
-            seg = "".join(current).strip()
-            if seg:
-                segments.append(seg)
-            current = []
-            saw_close_paren = False
-        else:
-            if not ch.isspace() and depth == 0:
-                if len(segments) == 0:
-                    saw_close_paren = False
-            current.append(ch)
-        i += 1
-
-    seg = "".join(current).strip()
-    if seg:
-        segments.append(seg)
-
-    if not segments:
-        return "", []
-    return segments[0], segments[1:]
-
-
-def expand_single_pattern(token: str) -> list[str]:
-    token = token.strip()
-    if not token:
-        return []
-
-    paren_match = re.match(r"^([^(]*)\((.*)\)([^)]*)$", token)
-    if paren_match:
-        prefix, inner, suffix = (
-            paren_match.group(1).strip(),
-            paren_match.group(2).strip(),
-            paren_match.group(3).strip(),
-        )
-        results: list[str] = []
-        for sub in split_top_level(inner, delimiters=(",", ";")):
-            for expanded in expand_single_pattern(sub):
-                results.append(f"{prefix}{expanded}{suffix}")
-        return results
-
-    range_match = re.match(r"^(.*?)(\d+)\s*(?:-|to)\s*(.*?)(\d+)$", token, flags=re.IGNORECASE)
-    if range_match:
-        p1, n1_str, p2, n2_str = (
-            range_match.group(1).strip(),
-            range_match.group(2),
-            range_match.group(3).strip(),
-            range_match.group(4),
-        )
-        if p1.lower() == p2.lower() or p2 == "":
-            start, end = int(n1_str), int(n2_str)
-            if start > end:
-                start, end = end, start
-            if (end - start + 1) > MAX_RANGE_EXPANSION:
-                raise ValueError(
-                    f"Range '{token}' spans more than {MAX_RANGE_EXPANSION:,} items. "
-                    "Please narrow the range."
-                )
-            pad_width = len(n1_str) if (len(n1_str) > 1 and n1_str.startswith("0")) else 0
-            return [
-                f"{p1}{str(num).zfill(pad_width) if pad_width else num}"
-                for num in range(start, end + 1)
-            ]
-
-    return [token]
-
-
-def parse_pattern_expression(expr: str) -> tuple[list[str], set[str], set[tuple[str, int]]]:
-    if not expr.strip():
-        return [], set(), set()
-
-    except_parts = split_top_level_keyword(expr, "except")
-    include_raw = except_parts[0] if except_parts else ""
-    exclude_raw_list = except_parts[1:]
-
-    include_chunks: list[str] = []
-    exclude_chunks: list[str] = []
-
-    for chunk in split_top_level(include_raw):
-        if chunk.startswith(("!", "~")):
-            exclude_chunks.append(chunk[1:].strip())
-        else:
-            inc_part, sub_excludes = split_paren_subtraction(chunk)
-            if inc_part:
-                include_chunks.append(inc_part)
-            exclude_chunks.extend(sub_excludes)
-
-    for ex_raw in exclude_raw_list:
-        for chunk in split_top_level(ex_raw):
-            exclude_chunks.append(chunk.lstrip("!~").strip())
-
-    raw_includes: list[str] = []
-    for chunk in include_chunks:
-        raw_includes.extend(expand_single_pattern(chunk))
-
-    excluded_lower: set[str] = set()
-    excluded_canon: set[tuple[str, int]] = set()
-    for chunk in exclude_chunks:
-        for tok in expand_single_pattern(chunk):
-            excluded_lower.add(tok.lower())
-            ck = canonical_key(tok)
-            if ck is not None:
-                excluded_canon.add(ck)
-
-    final_tokens: list[str] = []
-    seen_lower: set[str] = set()
-    for tok in raw_includes:
-        tok_low = tok.lower()
-        ck = canonical_key(tok)
-        if tok_low in excluded_lower or (ck is not None and ck in excluded_canon):
-            continue
-        if tok_low not in seen_lower:
-            seen_lower.add(tok_low)
-            final_tokens.append(tok)
-
-    return final_tokens, excluded_lower, excluded_canon
-
-
-def match_pattern_against_df(
-    df: pd.DataFrame, target_col: str, expr: str
-) -> tuple[list[int], list[str], list[str]]:
-    tokens, _, _ = parse_pattern_expression(expr)
-    if not tokens:
-        return [], [], []
-
-    if target_col == "[Row Number (1-based)]":
-        matched: list[int] = []
-        not_found: list[str] = []
-        seen_idx: set[int] = set()
-        total_rows = len(df)
-        for tok in tokens:
-            if tok.isdigit():
-                row_num = int(tok)
-                if 1 <= row_num <= total_rows:
-                    idx = row_num - 1
-                    if idx not in seen_idx:
-                        seen_idx.add(idx)
-                        matched.append(idx)
-                else:
-                    not_found.append(tok)
-            else:
-                not_found.append(tok)
-        return matched, tokens, not_found
-
-    exact_map: dict[str, list[int]] = {}
-    canon_map: dict[tuple[str, int], list[int]] = {}
-
-    for idx, val in enumerate(df[target_col].tolist()):
-        s = clean_cell_str(val)
-        if not s:
-            continue
-        s_low = s.lower()
-        exact_map.setdefault(s_low, []).append(idx)
-        ck = canonical_key(s)
-        if ck is not None:
-            canon_map.setdefault(ck, []).append(idx)
-
-    matched_indices: list[int] = []
-    seen_indices: set[int] = set()
-    not_found_tokens: list[str] = []
-
-    for tok in tokens:
-        tok_low = tok.lower()
-        hits = exact_map.get(tok_low)
-        if not hits:
-            ck = canonical_key(tok)
-            if ck is not None:
-                hits = canon_map.get(ck)
-
-        if hits:
-            for idx in hits:
-                if idx not in seen_indices:
-                    seen_indices.add(idx)
-                    matched_indices.append(idx)
-        else:
-            not_found_tokens.append(tok)
-
-    return matched_indices, tokens, not_found_tokens
 
 
 class QuerySyntaxError(Exception):
@@ -664,54 +400,65 @@ class TypedQueryParser:
         raise QuerySyntaxError(f"Unsupported operator '{op}'.")
 
 
-def to_excel_bytes(df: pd.DataFrame, title: str = "") -> bytes:
+def to_excel_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
     wb = Workbook()
     ws = wb.active
     ws.title = "Selected Data"
 
-    start_row = 1
     num_cols = max(1, len(df.columns))
 
-    if title.strip():
-        ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=num_cols)
-        title_cell = ws.cell(row=1, column=1, value=title.strip())
-        title_cell.font = Font(name="Calibri", size=14, bold=True, color="1F2937")
-        title_cell.alignment = Alignment(horizontal="center", vertical="center")
-        ws.row_dimensions[1].height = 28
-        start_row = 3
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=num_cols)
+    title_cell = ws.cell(row=1, column=1, value=row1_text.strip())
+    title_cell.font = Font(name="Calibri", size=16, bold=True, color="1F2937")
+    title_cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[1].height = 28
+
+    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=num_cols)
+    subtitle_cell = ws.cell(row=2, column=1, value=row2_text.strip())
+    subtitle_cell.font = Font(name="Calibri", size=14, bold=False, color="000000")
+    subtitle_cell.alignment = Alignment(horizontal="center", vertical="center")
+    ws.row_dimensions[2].height = 18
 
     header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
     header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
 
+    start_row = 3
     for col_idx, col_name in enumerate(df.columns, start=1):
         cell = ws.cell(row=start_row, column=col_idx, value=str(col_name))
         cell.fill = header_fill
         cell.font = header_font
         cell.alignment = Alignment(horizontal="left", vertical="center")
 
+    thin_side = Side(style="thin", color="000000")
+    data_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    data_font = Font(name="Calibri", size=11, bold=False, color="000000")
+
     for row_idx, row in enumerate(df.itertuples(index=False), start=start_row + 1):
         for col_idx, value in enumerate(row, start=1):
-            if pd.isna(value):
-                clean_val = ""
+            if pd.isna(value) or value == "":
+                clean_val = None
             elif hasattr(value, "tzinfo") and value.tzinfo is not None:
                 clean_val = value.tz_localize(None)
             else:
                 clean_val = value
-            ws.cell(row=row_idx, column=col_idx, value=clean_val)
+            cell = ws.cell(row=row_idx, column=col_idx, value=clean_val)
+            cell.font = data_font
+            cell.border = data_border
 
     for col_idx, col_name in enumerate(df.columns, start=1):
         col_letter = get_column_letter(col_idx)
         max_len = max(
             [len(str(col_name))] + [len(str(v)) for v in df[col_name].fillna("").tolist()]
         )
-        ws.column_dimensions[col_letter].width = min(max_len + 4, 45)
+        min_width = 14 if str(col_name).strip().upper() == "SIGN" else 11
+        ws.column_dimensions[col_letter].width = min(max(max_len + 4, min_width), 45)
 
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
 
 
-def to_pdf_bytes(df: pd.DataFrame, title: str = "") -> bytes:
+def to_pdf_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
     buffer = io.BytesIO()
     use_landscape = len(df.columns) > 5
     page_size = landscape(A4) if use_landscape else A4
@@ -721,13 +468,31 @@ def to_pdf_bytes(df: pd.DataFrame, title: str = "") -> bytes:
         pagesize=page_size,
         leftMargin=28,
         rightMargin=28,
-        topMargin=32,
-        bottomMargin=32,
+        topMargin=28,
+        bottomMargin=28,
     )
 
     styles = getSampleStyleSheet()
-    font_size = 7.5 if len(df.columns) > 8 else 9
+    font_size = 7.5 if len(df.columns) > 8 else 9.5
 
+    title_style = ParagraphStyle(
+        "HeaderRow1",
+        parent=styles["Title"],
+        fontName="Helvetica-Bold",
+        fontSize=15,
+        textColor=colors.HexColor("#1F2937"),
+        alignment=1,
+        spaceAfter=4,
+    )
+    subtitle_style = ParagraphStyle(
+        "HeaderRow2",
+        parent=styles["Normal"],
+        fontName="Helvetica",
+        fontSize=12.5,
+        textColor=colors.black,
+        alignment=1,
+        spaceAfter=10,
+    )
     header_style = ParagraphStyle(
         "TableHeader",
         parent=styles["Normal"],
@@ -741,22 +506,16 @@ def to_pdf_bytes(df: pd.DataFrame, title: str = "") -> bytes:
         parent=styles["Normal"],
         fontName="Helvetica",
         fontSize=font_size,
-        textColor=colors.HexColor("#111827"),
+        textColor=colors.black,
         leading=font_size + 2,
     )
 
     elements = []
-    if title.strip():
-        title_style = ParagraphStyle(
-            "DocTitle",
-            parent=styles["Title"],
-            fontName="Helvetica-Bold",
-            fontSize=15,
-            alignment=1,
-            spaceAfter=12,
-        )
-        elements.append(Paragraph(xml_escape(title.strip()), title_style))
-        elements.append(Spacer(1, 6))
+    if row1_text.strip():
+        elements.append(Paragraph(xml_escape(row1_text.strip()), title_style))
+    if row2_text.strip():
+        elements.append(Paragraph(xml_escape(row2_text.strip()), subtitle_style))
+    elements.append(Spacer(1, 4))
 
     table_data = [[Paragraph(xml_escape(str(col)), header_style) for col in df.columns]]
     for _, row in df.iterrows():
@@ -768,16 +527,26 @@ def to_pdf_bytes(df: pd.DataFrame, title: str = "") -> bytes:
         )
 
     usable_width = page_size[0] - doc.leftMargin - doc.rightMargin
-    col_widths = [usable_width / max(1, len(df.columns))] * len(df.columns)
+    raw_weights = []
+    for col in df.columns:
+        col_str = str(col).strip().upper()
+        if col_str == "SIGN":
+            raw_weights.append(16)
+        else:
+            max_len = max(
+                [len(str(col))] + [len(str(v)) for v in df[col].fillna("").tolist()]
+            )
+            raw_weights.append(max(min(max_len + 3, 36), 8))
+    total_weight = sum(raw_weights) or 1
+    col_widths = [usable_width * (w / total_weight) for w in raw_weights]
 
     table = Table(table_data, colWidths=col_widths, repeatRows=1)
     table.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F3F4F6")]),
-                ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D1D5DB")),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 1), (-1, -1), 0.5, colors.black),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
                 ("LEFTPADDING", (0, 0), (-1, -1), 5),
@@ -791,13 +560,14 @@ def to_pdf_bytes(df: pd.DataFrame, title: str = "") -> bytes:
     return buffer.getvalue()
 
 
-def render_print_button(df: pd.DataFrame, title: str = "") -> None:
-    safe_title = f"<h2>{html.escape(title.strip())}</h2>" if title.strip() else ""
+def render_print_button(df: pd.DataFrame, row1_text: str, row2_text: str) -> None:
+    safe_row1 = f"<div class='row1'>{html.escape(row1_text.strip())}</div>" if row1_text.strip() else ""
+    safe_row2 = f"<div class='row2'>{html.escape(row2_text.strip())}</div>" if row2_text.strip() else ""
     table_html = df.fillna("").to_html(index=False, escape=True, classes="styled-table")
 
     print_component = f"""
     <style>
-        body {{ margin: 0; font-family: Arial, sans-serif; }}
+        body {{ margin: 0; font-family: Calibri, Arial, sans-serif; }}
         .print-btn {{
             background-color: #1E3A8A; color: white; border: none;
             padding: 9px 18px; border-radius: 6px; font-size: 14px;
@@ -809,14 +579,21 @@ def render_print_button(df: pd.DataFrame, title: str = "") -> None:
         @media print {{
             .no-print {{ display: none !important; }}
             .print-area {{ display: block !important; }}
-            h2 {{ text-align: center; margin-bottom: 14px; }}
+            .row1 {{
+                text-align: center; font-size: 20px; font-weight: 700;
+                color: #1F2937; margin-bottom: 4px;
+            }}
+            .row2 {{
+                text-align: center; font-size: 16px; font-weight: 400;
+                color: #000000; margin-bottom: 12px;
+            }}
             .styled-table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
             .styled-table th {{
                 background-color: #1E3A8A !important; color: white !important;
                 -webkit-print-color-adjust: exact; print-color-adjust: exact;
-                text-align: left; padding: 6px; border: 1px solid #9CA3AF;
+                text-align: left; padding: 6px; border: none;
             }}
-            .styled-table td {{ padding: 6px; border: 1px solid #D1D5DB; }}
+            .styled-table td {{ padding: 6px; border: 1px solid #000000; }}
         }}
     </style>
 
@@ -824,7 +601,8 @@ def render_print_button(df: pd.DataFrame, title: str = "") -> None:
         <button class="print-btn" onclick="window.print()">Print Table</button>
     </div>
     <div class="print-area">
-        {safe_title}
+        {safe_row1}
+        {safe_row2}
         {table_html}
     </div>
     """
@@ -970,184 +748,90 @@ if st.session_state.get("file_signature") != file_signature:
     st.session_state.basket_indices = []
     st.session_state.basket_history = []
     st.session_state.typed_query_input = ""
-    st.session_state.pattern_input = ""
 
 with st.sidebar:
     st.header("2. Table Settings")
-    custom_title = st.text_input(
-        "Table Title (Optional)",
-        placeholder="Title for the table",
-    )
     selected_columns = st.multiselect(
         "Select Columns (in desired order)",
         options=all_columns,
         default=all_columns,
     )
+    add_sign_col = st.checkbox("Append SIGN column", value=True)
 
 if not selected_columns:
     st.warning("Select at least one column from the sidebar to continue.")
     st.stop()
 
-st.subheader("1. Find & Select Records")
-st.caption(
-    "Use any method below to find matching rows, then **Add**, **Replace**, or **Remove** them in your Selection Basket."
+st.subheader("1. Find & Select Records (Typed Query)")
+st.caption("Click a column to insert it into your query:")
+
+pill_cols = st.columns(min(len(all_columns), 6))
+for idx, col_name in enumerate(all_columns[:12]):
+    pill_cols[idx % len(pill_cols)].button(
+        col_name,
+        key=f"col_pill_{idx}",
+        use_container_width=True,
+        on_click=append_to_query,
+        args=(col_name,),
+    )
+if len(all_columns) > 12:
+    with st.expander(f"Show remaining {len(all_columns) - 12} columns"):
+        extra_cols = st.columns(6)
+        for idx, col_name in enumerate(all_columns[12:]):
+            extra_cols[idx % 6].button(
+                col_name,
+                key=f"col_pill_extra_{idx}",
+                use_container_width=True,
+                on_click=append_to_query,
+                args=(col_name,),
+            )
+
+query_expr = st.text_input(
+    "Type a condition",
+    key="typed_query_input",
+    placeholder='e.g., marks < 20 or (marks > 40 and dept = CSE)',
 )
 
-tab_pattern, tab_query, tab_manual = st.tabs(
-    [
-        "Pattern & Range",
-        "Typed Query",
-        "Quick Search",
-    ]
-)
+with st.expander("Query syntax examples", expanded=False):
+    st.markdown(
+        """
+        * **Numbers:** `marks < 20`, `marks >= 40 and attendance > 75`, `marks between 40 and 60`
+        * **Text:** `dept = CSE`, `name contains "raj"`, `usn startswith rvce26bai`, `dept in (CSE, ECE)`
+        * **Combine logic:** `(marks < 20 or marks > 90) and not dept = ME`
+        * **Blanks:** `phone is empty`, `email is not empty`
+        * Column names are case-insensitive and spaces work directly (e.g., `SEAT NO <= 40`).
+        """
+    )
 
-with tab_pattern:
-    p_col1, p_col2 = st.columns([1, 2.5])
-    with p_col1:
-        pattern_target_col = st.selectbox(
-            "Match against column",
-            options=all_columns + ["[Row Number (1-based)]"],
-            key="pattern_target_col",
-        )
-    with p_col2:
-        pattern_expr = st.text_input(
-            "Enter IDs, ranges, or exclusions",
-            key="pattern_input",
-            placeholder="e.g., abc(24-29), abc(1-10, 15) - abc(4, 7), or 1-15, 22",
-        )
-
-    with st.expander("Pattern syntax examples", expanded=False):
-        st.markdown(
-            """
-            * **Bracket range:** `abc(24-29)` → `abc24` through `abc29` (auto-matches zero-padded IDs like `ABC024`)
-            * **Direct range:** `abc23 - abc29` or `1-15, 22, 30-35`
-            * **Mixed picks:** `abc(1-10, 15, 20-22)`
-            * **Exclusions:** `abc(1-30) - abc(14, 22)` or `abc(1-30) except abc14, abc22` or `abc(1-30), !abc14`
-            """
-        )
-
-    pattern_matched: list[int] = []
-    if pattern_expr.strip():
-        try:
-            pattern_matched, expanded_tokens, not_found = match_pattern_against_df(
-                raw_df, pattern_target_col, pattern_expr
-            )
-            st.success(
-                f"Matched **{len(pattern_matched)}** record(s) from **{len(expanded_tokens)}** expanded pattern item(s)."
-            )
-            if not_found:
-                preview_missing = ", ".join(not_found[:12])
-                suffix = f" (+{len(not_found) - 12} more)" if len(not_found) > 12 else ""
-                st.warning(f"Not found in `{pattern_target_col}` ({len(not_found)}): {preview_missing}{suffix}")
-
-            if pattern_matched:
-                with st.expander(f"Preview matched rows ({len(pattern_matched)})", expanded=False):
-                    st.dataframe(
-                        raw_df.iloc[pattern_matched][selected_columns],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-        except ValueError as err:
-            st.error(str(err))
-
-    render_basket_action_bar(pattern_matched, "pattern", "Pattern Selector")
-
-with tab_query:
-    st.caption("Click a column to insert it into your query:")
-    pill_cols = st.columns(min(len(all_columns), 6))
-    for idx, col_name in enumerate(all_columns[:12]):
-        pill_cols[idx % len(pill_cols)].button(
-            col_name,
-            key=f"col_pill_{idx}",
-            use_container_width=True,
-            on_click=append_to_query,
-            args=(col_name,),
-        )
-    if len(all_columns) > 12:
-        with st.expander(f"Show remaining {len(all_columns) - 12} columns"):
-            extra_cols = st.columns(6)
-            for idx, col_name in enumerate(all_columns[12:]):
-                extra_cols[idx % 6].button(
-                    col_name,
-                    key=f"col_pill_extra_{idx}",
+query_matched: list[int] = []
+if query_expr.strip():
+    try:
+        mask = TypedQueryParser(raw_df, query_expr).parse()
+        query_matched = raw_df.index[mask].tolist()
+        st.success(f"Matched **{len(query_matched)}** record(s).")
+        if query_matched:
+            with st.expander(f"Preview matched rows ({len(query_matched)})", expanded=False):
+                st.dataframe(
+                    raw_df.iloc[query_matched][selected_columns],
                     use_container_width=True,
-                    on_click=append_to_query,
-                    args=(col_name,),
+                    hide_index=True,
                 )
+    except QuerySyntaxError as err:
+        st.error(f"Query issue: {err}")
 
-    query_expr = st.text_input(
-        "Type a condition",
-        key="typed_query_input",
-        placeholder='e.g., marks < 20 or (marks > 40 and dept = CSE)',
-    )
-
-    with st.expander("Query syntax examples", expanded=False):
-        st.markdown(
-            """
-            * **Numbers:** `marks < 20`, `marks >= 40 and attendance > 75`, `marks between 40 and 60`
-            * **Text:** `dept = CSE`, `name contains "raj"`, `rollno startswith abc`, `dept in (CSE, ECE)`
-            * **Combine logic:** `(marks < 20 or marks > 90) and not dept = ME`
-            * **Blanks:** `phone is empty`, `email is not empty`
-            * Column names are case-insensitive and spaces work directly (e.g., `Total Marks >= 80`).
-            """
-        )
-
-    query_matched: list[int] = []
-    if query_expr.strip():
-        try:
-            mask = TypedQueryParser(raw_df, query_expr).parse()
-            query_matched = raw_df.index[mask].tolist()
-            st.success(f"Matched **{len(query_matched)}** record(s).")
-            if query_matched:
-                with st.expander(f"Preview matched rows ({len(query_matched)})", expanded=False):
-                    st.dataframe(
-                        raw_df.iloc[query_matched][selected_columns],
-                        use_container_width=True,
-                        hide_index=True,
-                    )
-        except QuerySyntaxError as err:
-            st.error(f"Query issue: {err}")
-
-    render_basket_action_bar(query_matched, "query", "Typed Query")
-
-with tab_manual:
-    quick_search = st.text_input(
-        "Quick search across all columns",
-        placeholder="Type a keyword, name, or ID to narrow the table below...",
-    )
-    if quick_search.strip():
-        search_mask = raw_df.astype(str).apply(
-            lambda col: col.str.contains(quick_search.strip(), case=False, na=False)
-        ).any(axis=1)
-        manual_pool = raw_df[search_mask]
-    else:
-        manual_pool = raw_df
-
-    if manual_pool.empty:
-        st.info("No rows match your search text.")
-        manual_matched = []
-    else:
-        picker_df = manual_pool[selected_columns].copy()
-        picker_df.insert(0, "Pick", False)
-        edited_picker = st.data_editor(
-            picker_df,
-            use_container_width=True,
-            hide_index=False,
-            column_config={"Pick": st.column_config.CheckboxColumn("Pick", default=False)},
-            disabled=selected_columns,
-            key="manual_pick_editor",
-        )
-        manual_matched = edited_picker.index[edited_picker["Pick"]].tolist()
-
-    render_basket_action_bar(manual_matched, "manual", "Manual Picker")
+render_basket_action_bar(query_matched, "query", "Typed Query")
 
 st.divider()
 st.subheader("2. Selection Basket & Table Preview")
 
+output_col_count = len(selected_columns) + (
+    1 if add_sign_col and not any(c.strip().upper() == "SIGN" for c in selected_columns) else 0
+)
+
 m1, m2, m3 = st.columns(3)
 m1.metric("Total Rows in File", len(raw_df))
 m2.metric("Rows in Selection Basket", len(st.session_state.basket_indices))
-m3.metric("Selected Columns", len(selected_columns))
+m3.metric("Output Columns", output_col_count)
 
 ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1, 1, 1, 1, 1.5])
 ctrl1.button(
@@ -1178,7 +862,7 @@ keep_sheet_order = ctrl5.checkbox("Keep original Excel row order", value=True)
 
 if not st.session_state.basket_indices:
     st.info(
-        "Your Selection Basket is empty. Use **Pattern & Range**, **Typed Query**, or click **Select All Rows** above to add entries your table."
+        "Your Selection Basket is empty. Use **Typed Query** or click **Select All Rows** above to add entries to your table."
     )
     st.stop()
 
@@ -1189,8 +873,14 @@ ordered_indices = (
 )
 final_df = raw_df.iloc[ordered_indices][selected_columns].copy()
 
-if custom_title.strip():
-    st.markdown(f"### {custom_title.strip()}")
+if add_sign_col and not any(c.strip().upper() == "SIGN" for c in final_df.columns):
+    final_df["SIGN"] = ""
+
+st.markdown(
+    f"<div style='text-align:center; font-size:22px; font-weight:700; color:#1F2937;'>{html.escape(HEADER_ROW_1)}</div>"
+    f"<div style='text-align:center; font-size:17px; margin-bottom:12px;'>{html.escape(HEADER_ROW_2)}</div>",
+    unsafe_allow_html=True,
+)
 
 edit_basket = st.checkbox("Remove individual rows from basket")
 if edit_basket:
@@ -1201,7 +891,7 @@ if edit_basket:
         use_container_width=True,
         hide_index=True,
         column_config={"Remove": st.column_config.CheckboxColumn("Remove", default=False)},
-        disabled=selected_columns,
+        disabled=list(final_df.columns),
         key="basket_drop_editor",
     )
     rows_to_drop = [
@@ -1221,18 +911,14 @@ else:
 st.divider()
 st.subheader("3. Export & Print")
 
-base_filename = (
-    "".join(c if c.isalnum() or c in (" ", "_", "-") else "_" for c in custom_title).strip()
-    or "selected_table"
-)
-base_filename = base_filename.replace(" ", "_")
+base_filename = HEADER_ROW_1.replace(" ", "_")
 
 c1, c2, c3 = st.columns(3)
 
 with c1:
     st.download_button(
         label="Download Excel (.xlsx)",
-        data=to_excel_bytes(final_df, custom_title),
+        data=to_excel_bytes(final_df, HEADER_ROW_1, HEADER_ROW_2),
         file_name=f"{base_filename}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
@@ -1241,11 +927,11 @@ with c1:
 with c2:
     st.download_button(
         label="Download PDF (.pdf)",
-        data=to_pdf_bytes(final_df, custom_title),
+        data=to_pdf_bytes(final_df, HEADER_ROW_1, HEADER_ROW_2),
         file_name=f"{base_filename}.pdf",
         mime="application/pdf",
         use_container_width=True,
     )
 
 with c3:
-    render_print_button(final_df, custom_title)
+    render_print_button(final_df, HEADER_ROW_1, HEADER_ROW_2)
