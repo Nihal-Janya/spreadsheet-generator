@@ -14,6 +14,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from openpyxl.worksheet.dimensions import ColumnDimension
 
 st.set_page_config(page_title="Spreadsheet", layout="wide")
 
@@ -452,6 +453,21 @@ def to_excel_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
         )
         min_width = 14 if str(col_name).strip().upper() == "SIGN" else 11
         ws.column_dimensions[col_letter].width = min(max(max_len + 4, min_width), 45)
+
+    ws.sheet_format.baseColWidth = None
+    ws.sheet_format.defaultColWidth = 0
+    ws.sheet_format.defaultRowHeight = 14.4
+    ws.sheet_format.zeroHeight = True
+
+    if num_cols < 16384:
+        next_col_letter = get_column_letter(num_cols + 1)
+        ws.column_dimensions[next_col_letter] = ColumnDimension(
+            ws,
+            min=num_cols + 1,
+            max=16384,
+            width=8.88671875,
+            hidden=True,
+        )
 
     buffer = io.BytesIO()
     wb.save(buffer)
