@@ -1,4 +1,3 @@
-import difflib
 import html
 import io
 import re
@@ -8,13 +7,13 @@ import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.dimensions import ColumnDimension
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-from openpyxl.worksheet.dimensions import ColumnDimension
 
 st.set_page_config(page_title="Spreadsheet", layout="wide")
 
@@ -30,375 +29,142 @@ def clean_cell_str(value) -> str:
     return str(value).strip()
 
 
-class QuerySyntaxError(Exception):
-    pass
+def try_float(val: str) -> float | None:
+    try:
+        return float(val.replace(",", "").strip())
+    except ValueError:
+        return None
 
 
-class TypedQueryParser:
-    OPERATORS = [
-        "is not empty",
-        "is not blank",
-        "is not null",
-        "is empty",
-        "is blank",
-        "is null",
-        "does not contain",
-        "not contains",
-        "not between",
-        "not starts with",
-        "not startswith",
-        "not ends with",
-        "not endswith",
-        "not in",
-        "starts with",
-        "startswith",
-        "ends with",
-        "endswith",
-        "contains",
-        "between",
-        "in",
-        "<=",
-        ">=",
-        "!=",
-        "<>",
-        "==",
-        "=",
-        "<",
-        ">",
-    ]
+def split_alpha_num(val: str) -> tuple[str, int] | None:
+    cleaned = val.strip().lower()
+    m = re.match(r"^(.*?)(\d+)$", cleaned)
+    if not m:
+        return None
+    return (m.group(1), int(m.group(2)))
 
-    def __init__(self, df: pd.DataFrame, text: str):
-        self.df = df
-        self.text = text
-        self.n = len(text)
-        self.pos = 0
-        self.columns_sorted = sorted(
-            [str(c) for c in df.columns], key=len, reverse=True
-        )
-        self.col_lookup = {str(c).lower(): c for c in df.columns}
 
-    def skip_ws(self) -> None:
-        while self.pos < self.n and self.text[self.pos].isspace():
-            self.pos += 1
+def match_range(df: pd.DataFrame, col: str, start_val: str, stop_val: str) -> list[int]:
+    start_s = start_val.strip()
+    stop_s = stop_val.strip()
+    if not start_s and not stop_s:
+        return []
 
-    def peek_keyword(self, kw: str) -> bool:
-        self.skip_ws()
-        end = self.pos + len(kw)
-        if self.text[self.pos : end].lower() != kw:
-            return False
-        if end < self.n and (self.text[end].isalnum() or self.text[end] == "_"):
-            return False
-        return True
+    if col == "[Row Number (1-based)]":
+        total = len(df)
+        f_start = try_float(start_s) if start_s else None
+        f_stop = try_float(stop_s) if stop_s else None
+        lo = int(f_start) if f_start is not None else 1
+        hi = int(f_stop) if f_stop is not None else total
+        if lo > hi:
+            lo, hi = hi, lo
+        lo = max(1, lo)
+        hi = min(total, hi)
+        if lo > hi:
+            return []
+        return list(range(lo - 1, hi))
 
-    def consume_keyword(self, kw: str) -> bool:
-        if self.peek_keyword(kw):
-            self.pos += len(kw)
-            return True
-        return False
+    series = df[col]
 
-    def parse(self) -> pd.Series:
-        self.skip_ws()
-        if self.pos >= self.n:
-            return pd.Series([True] * len(self.df), index=self.df.index)
-        result = self.parse_or()
-        self.skip_ws()
-        if self.pos < self.n:
-            raise QuerySyntaxError(
-                f"Unexpected text near '{self.text[self.pos:]}'. "
-                "Did you forget 'and' / 'or' between conditions?"
-            )
-        return result.fillna(False)
+    f_start = try_float(start_s) if start_s else None
+    f_stop = try_float(stop_s) if stop_s else None
+    both_numeric = (not start_s or f_start is not None) and (not stop_s or f_stop is not None)
 
-    def parse_or(self) -> pd.Series:
-        left = self.parse_and()
-        while self.consume_keyword("or"):
-            right = self.parse_and()
-            left = left | right
-        return left
+    if both_numeric and (
+        pd.api.types.is_numeric_dtype(series)
+        or pd.to_numeric(series, errors="coerce").notna().any()
+    ):
+        num_s = pd.to_numeric(series, errors="coerce")
+        if f_start is not None and f_stop is not None:
+            lo, hi = min(f_start, f_stop), max(f_start, f_stop)
+            mask = num_s.between(lo, hi, inclusive="both").fillna(False)
+        elif f_start is not None:
+            mask = (num_s >= f_start).fillna(False)
+        else:
+            mask = (num_s <= f_stop).fillna(False)
+        return df.index[mask].tolist()
 
-    def parse_and(self) -> pd.Series:
-        left = self.parse_not()
-        while self.consume_keyword("and"):
-            right = self.parse_not()
-            left = left & right
-        return left
-
-    def parse_not(self) -> pd.Series:
-        if self.consume_keyword("not"):
-            return ~self.parse_not()
-        return self.parse_primary()
-
-    def parse_primary(self) -> pd.Series:
-        self.skip_ws()
-        if self.pos < self.n and self.text[self.pos] == "(":
-            self.pos += 1
-            res = self.parse_or()
-            self.skip_ws()
-            if self.pos >= self.n or self.text[self.pos] != ")":
-                raise QuerySyntaxError("Missing closing parenthesis ')'.")
-            self.pos += 1
-            return res
-        return self.parse_comparison()
-
-    def read_column(self) -> str:
-        self.skip_ws()
-        if self.pos >= self.n:
-            raise QuerySyntaxError("Expected a column name.")
-
-        ch = self.text[self.pos]
-        if ch in ("`", "[", '"', "'"):
-            close_ch = "]" if ch == "[" else ch
-            self.pos += 1
-            start = self.pos
-            while self.pos < self.n and self.text[self.pos] != close_ch:
-                self.pos += 1
-            if self.pos >= self.n:
-                raise QuerySyntaxError(f"Unclosed column delimiter {ch}.")
-            raw_col = self.text[start : self.pos].strip()
-            self.pos += 1
-            if raw_col.lower() in self.col_lookup:
-                return self.col_lookup[raw_col.lower()]
-            return self._raise_unknown_column(raw_col)
-
-        remaining_lower = self.text[self.pos :].lower()
-        for col_name in self.columns_sorted:
-            c_low = col_name.lower()
-            if remaining_lower.startswith(c_low):
-                end_pos = self.pos + len(col_name)
-                if end_pos == self.n or self.text[end_pos] in " \t\n<>=!()":
-                    self.pos = end_pos
-                    return self.col_lookup[c_low]
-
-        m = re.match(r"[^\s<>=!()]+", self.text[self.pos :])
-        bad_token = m.group(0) if m else self.text[self.pos : self.pos + 15]
-        return self._raise_unknown_column(bad_token)
-
-    def _raise_unknown_column(self, name: str):
-        suggestions = difflib.get_close_matches(
-            name.lower(), list(self.col_lookup.keys()), n=2, cutoff=0.5
-        )
-        hint = ""
-        if suggestions:
-            real_names = [self.col_lookup[s] for s in suggestions]
-            hint = f" Did you mean: {', '.join(real_names)}?"
-        raise QuerySyntaxError(f"Unknown column '{name}'.{hint}")
-
-    def read_operator(self) -> str:
-        self.skip_ws()
-        remaining_lower = self.text[self.pos :].lower()
-        for op in self.OPERATORS:
-            if remaining_lower.startswith(op):
-                end_pos = self.pos + len(op)
-                if op[0].isalpha():
-                    if end_pos < self.n and (
-                        self.text[end_pos].isalnum() or self.text[end_pos] == "_"
-                    ):
-                        continue
-                self.pos = end_pos
-                return op
-        snippet = self.text[self.pos : self.pos + 20].strip()
-        raise QuerySyntaxError(
-            f"Expected an operator (like <, >, =, between, contains, in) near '{snippet}'."
-        )
-
-    def read_value(self, stop_on_comma: bool = False, stop_on_to: bool = False) -> str:
-        self.skip_ws()
-        if self.pos >= self.n:
-            raise QuerySyntaxError("Expected a value at the end of the query.")
-
-        ch = self.text[self.pos]
-        if ch in ('"', "'"):
-            quote = ch
-            self.pos += 1
-            chars: list[str] = []
-            while self.pos < self.n:
-                c = self.text[self.pos]
-                if c == "\\" and self.pos + 1 < self.n:
-                    chars.append(self.text[self.pos + 1])
-                    self.pos += 2
-                elif c == quote:
-                    self.pos += 1
-                    return "".join(chars)
-                else:
-                    chars.append(c)
-                    self.pos += 1
-            raise QuerySyntaxError(f"Unclosed quote {quote} in value.")
-
-        start = self.pos
-        while self.pos < self.n:
-            c = self.text[self.pos]
-            if c == ")":
-                break
-            if stop_on_comma and c == ",":
-                break
-            if c.isspace():
-                saved = self.pos
-                self.skip_ws()
-                is_kw = self.peek_keyword("and") or self.peek_keyword("or")
-                if stop_on_to and self.peek_keyword("to"):
-                    is_kw = True
-                self.pos = saved
-                if is_kw:
-                    break
-            self.pos += 1
-
-        val = self.text[start : self.pos].strip()
-        if not val:
-            raise QuerySyntaxError("Missing value in condition.")
-        return val
-
-    def parse_comparison(self) -> pd.Series:
-        col = self.read_column()
-        op = self.read_operator()
-        series = self.df[col]
-
-        if op in ("is empty", "is blank", "is null"):
-            return series.isna() | (series.astype(str).str.strip() == "")
-        if op in ("is not empty", "is not blank", "is not null"):
-            return ~(series.isna() | (series.astype(str).str.strip() == ""))
-
-        if op in ("between", "not between"):
-            v1 = self.read_value(stop_on_to=True)
-            if not (self.consume_keyword("and") or self.consume_keyword("to")):
-                raise QuerySyntaxError(
-                    f"Expected 'and' after '{v1}' in '{col} {op} ...' (e.g. marks between 40 and 60)."
-                )
-            v2 = self.read_value()
-            mask = self._compare_between(series, v1, v2)
-            return ~mask if op == "not between" else mask
-
-        if op in ("in", "not in"):
-            self.skip_ws()
-            if self.pos >= self.n or self.text[self.pos] != "(":
-                raise QuerySyntaxError(
-                    f"Expected '(' after '{op}' (e.g. dept in (CSE, ECE))."
-                )
-            self.pos += 1
-            items: list[str] = []
-            while True:
-                self.skip_ws()
-                if self.pos < self.n and self.text[self.pos] == ")":
-                    self.pos += 1
-                    break
-                items.append(self.read_value(stop_on_comma=True))
-                self.skip_ws()
-                if self.pos < self.n and self.text[self.pos] == ",":
-                    self.pos += 1
-                elif self.pos < self.n and self.text[self.pos] == ")":
-                    self.pos += 1
-                    break
-                else:
-                    raise QuerySyntaxError("Expected ',' or ')' inside 'in (...)' list.")
-            mask = self._compare_in(series, items)
-            return ~mask if op == "not in" else mask
-
-        val = self.read_value()
-        return self._compare_single(series, op, val)
-
-    @staticmethod
-    def _try_float(val: str) -> float | None:
-        try:
-            return float(val.replace(",", ""))
-        except ValueError:
-            return None
-
-    def _compare_between(self, series: pd.Series, v1: str, v2: str) -> pd.Series:
-        f1, f2 = self._try_float(v1), self._try_float(v2)
-        if f1 is not None and f2 is not None:
-            lo, hi = min(f1, f2), max(f1, f2)
-            num_s = pd.to_numeric(series, errors="coerce")
-            return num_s.between(lo, hi, inclusive="both").fillna(False)
-
-        if pd.api.types.is_datetime64_any_dtype(series):
-            d1, d2 = pd.to_datetime(v1, errors="coerce"), pd.to_datetime(v2, errors="coerce")
-            if pd.notna(d1) and pd.notna(d2):
-                lo, hi = min(d1, d2), max(d1, d2)
-                return series.between(lo, hi, inclusive="both").fillna(False)
-
-        s_low = series.fillna("").astype(str).str.strip().str.lower()
-        lo_s, hi_s = sorted([v1.lower(), v2.lower()])
-        return s_low.between(lo_s, hi_s, inclusive="both")
-
-    def _compare_in(self, series: pd.Series, items: list[str]) -> pd.Series:
-        floats = [self._try_float(x) for x in items]
-        if pd.api.types.is_numeric_dtype(series) and all(f is not None for f in floats):
-            return pd.to_numeric(series, errors="coerce").isin(floats).fillna(False)
-        lower_items = {x.strip().lower() for x in items}
-        return series.map(clean_cell_str).str.lower().isin(lower_items)
-
-    def _compare_single(self, series: pd.Series, op: str, val: str) -> pd.Series:
-        if op in (
-            "contains",
-            "not contains",
-            "does not contain",
-            "startswith",
-            "starts with",
-            "not startswith",
-            "not starts with",
-            "endswith",
-            "ends with",
-            "not endswith",
-            "not ends with",
-        ):
-            s_low = series.map(clean_cell_str).str.lower()
-            v_low = val.lower()
-            if "contain" in op:
-                mask = s_low.str.contains(v_low, regex=False, na=False)
-            elif "start" in op:
-                mask = s_low.str.startswith(v_low, na=False)
+    if pd.api.types.is_datetime64_any_dtype(series):
+        d_start = pd.to_datetime(start_s, errors="coerce") if start_s else pd.NaT
+        d_stop = pd.to_datetime(stop_s, errors="coerce") if stop_s else pd.NaT
+        if (not start_s or pd.notna(d_start)) and (not stop_s or pd.notna(d_stop)):
+            if pd.notna(d_start) and pd.notna(d_stop):
+                lo, hi = min(d_start, d_stop), max(d_start, d_stop)
+                mask = series.between(lo, hi, inclusive="both").fillna(False)
+            elif pd.notna(d_start):
+                mask = (series >= d_start).fillna(False)
             else:
-                mask = s_low.str.endswith(v_low, na=False)
-            return ~mask if op.startswith(("not", "does not")) else mask
+                mask = (series <= d_stop).fillna(False)
+            return df.index[mask].tolist()
 
-        num_val = self._try_float(val)
-        if num_val is not None and (
-            pd.api.types.is_numeric_dtype(series) or op in ("<", "<=", ">", ">=")
-        ):
-            num_s = pd.to_numeric(series, errors="coerce")
-            if op in ("=", "=="):
-                return (num_s == num_val).fillna(False)
-            if op in ("!=", "<>"):
-                return (num_s != num_val).fillna(False)
-            if op == "<":
-                return (num_s < num_val).fillna(False)
-            if op == "<=":
-                return (num_s <= num_val).fillna(False)
-            if op == ">":
-                return (num_s > num_val).fillna(False)
-            if op == ">=":
-                return (num_s >= num_val).fillna(False)
+    p_start = split_alpha_num(start_s) if start_s else None
+    p_stop = split_alpha_num(stop_s) if stop_s else None
+    if p_start and p_stop and (p_start[0] == p_stop[0] or p_stop[0] == ""):
+        prefix = p_start[0]
+        lo, hi = min(p_start[1], p_stop[1]), max(p_start[1], p_stop[1])
+        matched = []
+        for idx, val in enumerate(series.tolist()):
+            parsed = split_alpha_num(clean_cell_str(val))
+            if parsed and parsed[0] == prefix and lo <= parsed[1] <= hi:
+                matched.append(idx)
+        return matched
+    if p_start and not stop_s and p_start[0]:
+        prefix, lo = p_start
+        matched = []
+        for idx, val in enumerate(series.tolist()):
+            parsed = split_alpha_num(clean_cell_str(val))
+            if parsed and parsed[0] == prefix and parsed[1] >= lo:
+                matched.append(idx)
+        return matched
+    if p_stop and not start_s and p_stop[0]:
+        prefix, hi = p_stop
+        matched = []
+        for idx, val in enumerate(series.tolist()):
+            parsed = split_alpha_num(clean_cell_str(val))
+            if parsed and parsed[0] == prefix and parsed[1] <= hi:
+                matched.append(idx)
+        return matched
 
-        if pd.api.types.is_datetime64_any_dtype(series):
-            dt_val = pd.to_datetime(val, errors="coerce")
-            if pd.notna(dt_val):
-                if op in ("=", "=="):
-                    return (series == dt_val).fillna(False)
-                if op in ("!=", "<>"):
-                    return (series != dt_val).fillna(False)
-                if op == "<":
-                    return (series < dt_val).fillna(False)
-                if op == "<=":
-                    return (series <= dt_val).fillna(False)
-                if op == ">":
-                    return (series > dt_val).fillna(False)
-                if op == ">=":
-                    return (series >= dt_val).fillna(False)
+    s_low = series.map(clean_cell_str).str.lower()
+    st_low = start_s.lower()
+    sp_low = stop_s.lower()
+    if st_low and sp_low:
+        lo_s, hi_s = sorted([st_low, sp_low])
+        mask = (s_low >= lo_s) & ((s_low <= hi_s) | s_low.str.startswith(hi_s))
+    elif st_low:
+        mask = s_low >= st_low
+    else:
+        mask = (s_low <= sp_low) | s_low.str.startswith(sp_low)
+    return df.index[mask & (s_low != "")].tolist()
 
-        s_low = series.map(clean_cell_str).str.lower()
-        v_low = val.strip().lower()
-        if op in ("=", "=="):
-            return s_low == v_low
-        if op in ("!=", "<>"):
-            return s_low != v_low
-        if op == "<":
-            return s_low < v_low
-        if op == "<=":
-            return s_low <= v_low
-        if op == ">":
-            return s_low > v_low
-        if op == ">=":
-            return s_low >= v_low
-        raise QuerySyntaxError(f"Unsupported operator '{op}'.")
+
+def apply_extra_columns(
+    df: pd.DataFrame, add_booklet: bool, add_signature: bool
+) -> pd.DataFrame:
+    out_df = df.copy()
+    existing_upper = {c.strip().upper() for c in out_df.columns}
+
+    if add_booklet and "BOOKLET NO." not in existing_upper and "BOOKLET NO" not in existing_upper:
+        name_idx = None
+        for idx, col_name in enumerate(out_df.columns):
+            if col_name.strip().upper() == "NAME":
+                name_idx = idx
+                break
+        if name_idx is not None:
+            out_df.insert(name_idx + 1, "Booklet No.", "")
+        else:
+            out_df["Booklet No."] = ""
+
+    if add_signature:
+        rename_map = {
+            c: "Signature" for c in out_df.columns if c.strip().upper() == "SIGN"
+        }
+        if rename_map:
+            out_df = out_df.rename(columns=rename_map)
+        elif "SIGNATURE" not in {c.strip().upper() for c in out_df.columns}:
+            out_df["Signature"] = ""
+
+    return out_df
 
 
 def to_excel_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
@@ -420,19 +186,20 @@ def to_excel_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
     subtitle_cell.alignment = Alignment(horizontal="center", vertical="center")
     ws.row_dimensions[2].height = 18
 
-    header_fill = PatternFill(start_color="1E3A8A", end_color="1E3A8A", fill_type="solid")
-    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-
-    start_row = 3
-    for col_idx, col_name in enumerate(df.columns, start=1):
-        cell = ws.cell(row=start_row, column=col_idx, value=str(col_name))
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="left", vertical="center")
-
     thin_side = Side(style="thin", color="000000")
+    medium_side = Side(style="medium", color="000000")
+    header_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=medium_side)
+    header_font = Font(name="Calibri", size=12, bold=True, color="000000")
     data_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
     data_font = Font(name="Calibri", size=11, bold=False, color="000000")
+
+    start_row = 3
+    ws.row_dimensions[start_row].height = 22
+    for col_idx, col_name in enumerate(df.columns, start=1):
+        cell = ws.cell(row=start_row, column=col_idx, value=str(col_name))
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="left", vertical="center")
+        cell.border = header_border
 
     for row_idx, row in enumerate(df.itertuples(index=False), start=start_row + 1):
         for col_idx, value in enumerate(row, start=1):
@@ -451,7 +218,13 @@ def to_excel_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
         max_len = max(
             [len(str(col_name))] + [len(str(v)) for v in df[col_name].fillna("").tolist()]
         )
-        min_width = 14 if str(col_name).strip().upper() == "SIGN" else 11
+        col_upper = str(col_name).strip().upper()
+        if col_upper == "SIGNATURE":
+            min_width = 18
+        elif col_upper in ("BOOKLET NO.", "BOOKLET NO"):
+            min_width = 16
+        else:
+            min_width = 11
         ws.column_dimensions[col_letter].width = min(max(max_len + 4, min_width), 45)
 
     ws.sheet_format.baseColWidth = None
@@ -513,9 +286,9 @@ def to_pdf_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
         "TableHeader",
         parent=styles["Normal"],
         fontName="Helvetica-Bold",
-        fontSize=font_size,
-        textColor=colors.white,
-        leading=font_size + 2,
+        fontSize=font_size + 0.5,
+        textColor=colors.black,
+        leading=font_size + 3,
     )
     cell_style = ParagraphStyle(
         "TableCell",
@@ -546,7 +319,9 @@ def to_pdf_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
     raw_weights = []
     for col in df.columns:
         col_str = str(col).strip().upper()
-        if col_str == "SIGN":
+        if col_str == "SIGNATURE":
+            raw_weights.append(18)
+        elif col_str in ("BOOKLET NO.", "BOOKLET NO"):
             raw_weights.append(16)
         else:
             max_len = max(
@@ -560,8 +335,8 @@ def to_pdf_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
     table.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
-                ("GRID", (0, 1), (-1, -1), 0.5, colors.black),
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.black),
+                ("LINEBELOW", (0, 0), (-1, 0), 1.2, colors.black),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("TOPPADDING", (0, 0), (-1, -1), 5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -585,11 +360,11 @@ def render_print_button(df: pd.DataFrame, row1_text: str, row2_text: str) -> Non
     <style>
         body {{ margin: 0; font-family: Calibri, Arial, sans-serif; }}
         .print-btn {{
-            background-color: #1E3A8A; color: white; border: none;
+            background-color: #1F2937; color: white; border: none;
             padding: 9px 18px; border-radius: 6px; font-size: 14px;
             font-weight: 600; cursor: pointer; width: 100%;
         }}
-        .print-btn:hover {{ background-color: #1D4ED8; }}
+        .print-btn:hover {{ background-color: #111827; }}
         .print-area {{ display: none; }}
 
         @media print {{
@@ -605,9 +380,10 @@ def render_print_button(df: pd.DataFrame, row1_text: str, row2_text: str) -> Non
             }}
             .styled-table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
             .styled-table th {{
-                background-color: #1E3A8A !important; color: white !important;
-                -webkit-print-color-adjust: exact; print-color-adjust: exact;
-                text-align: left; padding: 6px; border: none;
+                background-color: transparent !important; color: #000000 !important;
+                font-weight: 800; font-size: 13px;
+                text-align: left; padding: 6px;
+                border: 1px solid #000000; border-bottom: 2px solid #000000;
             }}
             .styled-table td {{ padding: 6px; border: 1px solid #000000; }}
         }}
@@ -681,12 +457,6 @@ def basket_undo() -> None:
     if st.session_state.basket_history:
         st.session_state.basket_indices = st.session_state.basket_history.pop()
         st.toast(f"Undid last change (Basket: {len(st.session_state.basket_indices)} rows).")
-
-
-def append_to_query(col_name: str) -> None:
-    current = st.session_state.get("typed_query_input", "")
-    sep = " " if current and not current.endswith((" ", "(")) else ""
-    st.session_state.typed_query_input = f"{current}{sep}{col_name} "
 
 
 def render_basket_action_bar(matched_indices: list[int], key_prefix: str, source_label: str) -> None:
@@ -763,7 +533,8 @@ if st.session_state.get("file_signature") != file_signature:
     st.session_state.file_signature = file_signature
     st.session_state.basket_indices = []
     st.session_state.basket_history = []
-    st.session_state.typed_query_input = ""
+    st.session_state.range_start = ""
+    st.session_state.range_stop = ""
 
 with st.sidebar:
     st.header("2. Table Settings")
@@ -772,82 +543,60 @@ with st.sidebar:
         options=all_columns,
         default=all_columns,
     )
-    add_sign_col = st.checkbox("Append SIGN column", value=True)
+    add_booklet_col = st.checkbox('Add "Booklet No." column after NAME', value=True)
+    add_signature_col = st.checkbox('Add "Signature" column', value=True)
 
 if not selected_columns:
     st.warning("Select at least one column from the sidebar to continue.")
     st.stop()
 
-st.subheader("1. Find & Select Records (Typed Query)")
-st.caption("Click a column to insert it into your query:")
+st.subheader("1. Select Records by Range")
 
-pill_cols = st.columns(min(len(all_columns), 6))
-for idx, col_name in enumerate(all_columns[:12]):
-    pill_cols[idx % len(pill_cols)].button(
-        col_name,
-        key=f"col_pill_{idx}",
-        use_container_width=True,
-        on_click=append_to_query,
-        args=(col_name,),
+q1, q2, q3 = st.columns([1.2, 1, 1])
+with q1:
+    range_field = st.selectbox(
+        "Field Name",
+        options=all_columns + ["[Row Number (1-based)]"],
+        key="range_field",
     )
-if len(all_columns) > 12:
-    with st.expander(f"Show remaining {len(all_columns) - 12} columns"):
-        extra_cols = st.columns(6)
-        for idx, col_name in enumerate(all_columns[12:]):
-            extra_cols[idx % 6].button(
-                col_name,
-                key=f"col_pill_extra_{idx}",
+with q2:
+    start_range = st.text_input(
+        "Start Range",
+        key="range_start",
+        placeholder="e.g., 1, RVCE26BAI001, A",
+    )
+with q3:
+    stop_range = st.text_input(
+        "Stop Range",
+        key="range_stop",
+        placeholder="e.g., 40, RVCE26BAI050, M",
+    )
+
+range_matched: list[int] = []
+if start_range.strip() or stop_range.strip():
+    range_matched = match_range(raw_df, range_field, start_range, stop_range)
+    st.success(f"Matched **{len(range_matched)}** record(s) in `{range_field}`.")
+    if range_matched:
+        with st.expander(f"Preview matched rows ({len(range_matched)})", expanded=False):
+            st.dataframe(
+                raw_df.iloc[range_matched][selected_columns],
                 use_container_width=True,
-                on_click=append_to_query,
-                args=(col_name,),
+                hide_index=True,
             )
 
-query_expr = st.text_input(
-    "Type a condition",
-    key="typed_query_input",
-    placeholder='e.g., marks < 20 or (marks > 40 and dept = CSE)',
-)
-
-with st.expander("Query syntax examples", expanded=False):
-    st.markdown(
-        """
-        * **Numbers:** `marks < 20`, `marks >= 40 and attendance > 75`, `marks between 40 and 60`
-        * **Text:** `dept = CSE`, `name contains "raj"`, `usn startswith rvce26bai`, `dept in (CSE, ECE)`
-        * **Combine logic:** `(marks < 20 or marks > 90) and not dept = ME`
-        * **Blanks:** `phone is empty`, `email is not empty`
-        * Column names are case-insensitive and spaces work directly (e.g., `SEAT NO <= 40`).
-        """
-    )
-
-query_matched: list[int] = []
-if query_expr.strip():
-    try:
-        mask = TypedQueryParser(raw_df, query_expr).parse()
-        query_matched = raw_df.index[mask].tolist()
-        st.success(f"Matched **{len(query_matched)}** record(s).")
-        if query_matched:
-            with st.expander(f"Preview matched rows ({len(query_matched)})", expanded=False):
-                st.dataframe(
-                    raw_df.iloc[query_matched][selected_columns],
-                    use_container_width=True,
-                    hide_index=True,
-                )
-    except QuerySyntaxError as err:
-        st.error(f"Query issue: {err}")
-
-render_basket_action_bar(query_matched, "query", "Typed Query")
+render_basket_action_bar(range_matched, "range", f"{range_field} Range")
 
 st.divider()
 st.subheader("2. Selection Basket & Table Preview")
 
-output_col_count = len(selected_columns) + (
-    1 if add_sign_col and not any(c.strip().upper() == "SIGN" for c in selected_columns) else 0
+preview_col_df = apply_extra_columns(
+    raw_df.iloc[:0][selected_columns], add_booklet_col, add_signature_col
 )
 
 m1, m2, m3 = st.columns(3)
 m1.metric("Total Rows in File", len(raw_df))
 m2.metric("Rows in Selection Basket", len(st.session_state.basket_indices))
-m3.metric("Output Columns", output_col_count)
+m3.metric("Output Columns", len(preview_col_df.columns))
 
 ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1, 1, 1, 1, 1.5])
 ctrl1.button(
@@ -878,7 +627,7 @@ keep_sheet_order = ctrl5.checkbox("Keep original Excel row order", value=True)
 
 if not st.session_state.basket_indices:
     st.info(
-        "Your Selection Basket is empty. Use **Typed Query** or click **Select All Rows** above to add entries to your table."
+        "Your Selection Basket is empty. Choose a **Field Name**, enter a **Start Range** / **Stop Range**, or click **Select All Rows** above."
     )
     st.stop()
 
@@ -887,10 +636,11 @@ ordered_indices = (
     if keep_sheet_order
     else list(st.session_state.basket_indices)
 )
-final_df = raw_df.iloc[ordered_indices][selected_columns].copy()
-
-if add_sign_col and not any(c.strip().upper() == "SIGN" for c in final_df.columns):
-    final_df["SIGN"] = ""
+final_df = apply_extra_columns(
+    raw_df.iloc[ordered_indices][selected_columns],
+    add_booklet_col,
+    add_signature_col,
+)
 
 st.markdown(
     f"<div style='text-align:center; font-size:22px; font-weight:700; color:#1F2937;'>{html.escape(HEADER_ROW_1)}</div>"
