@@ -8,17 +8,13 @@ import streamlit as st
 import streamlit.components.v1 as components
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
-from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.dimensions import ColumnDimension
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
 
 st.set_page_config(page_title="Spreadsheet", layout="wide")
-
-HEADER_ROW_1 = "DEPARTMENT OF CHEMISTRY"
-HEADER_ROW_2 = "IMPROVEMENT CIE"
 
 
 def clean_cell_str(value) -> str:
@@ -138,227 +134,600 @@ def match_range(df: pd.DataFrame, col: str, start_val: str, stop_val: str) -> li
     return df.index[mask & (s_low != "")].tolist()
 
 
-def apply_extra_columns(
-    df: pd.DataFrame, add_booklet: bool, add_signature: bool
+def guess_column_index(columns: list[str], keywords: list[str], fallback: int = 0) -> int:
+    for kw in keywords:
+        for idx, col in enumerate(columns):
+            if kw in col.lower():
+                return idx
+    return min(fallback, max(0, len(columns) - 1))
+
+
+def build_attendance_df(
+    source_df: pd.DataFrame,
+    roll_col: str,
+    name_col: str,
+    usn_col: str,
 ) -> pd.DataFrame:
-    out_df = df.copy()
-    existing_upper = {c.strip().upper() for c in out_df.columns}
+    if roll_col == "[Auto 1, 2, 3...]":
+        rolls = list(range(1, len(source_df) + 1))
+    else:
+        rolls = [clean_cell_str(v) for v in source_df[roll_col].tolist()]
 
-    if add_booklet and "BOOKLET NO." not in existing_upper and "BOOKLET NO" not in existing_upper:
-        name_idx = None
-        for idx, col_name in enumerate(out_df.columns):
-            if col_name.strip().upper() == "NAME":
-                name_idx = idx
-                break
-        if name_idx is not None:
-            out_df.insert(name_idx + 1, "Booklet No.", "")
-        else:
-            out_df["Booklet No."] = ""
+    names = (
+        [""] * len(source_df)
+        if name_col == "[None]"
+        else [clean_cell_str(v) for v in source_df[name_col].tolist()]
+    )
+    usns = (
+        [""] * len(source_df)
+        if usn_col == "[None]"
+        else [clean_cell_str(v) for v in source_df[usn_col].tolist()]
+    )
 
-    if add_signature:
-        rename_map = {
-            c: "Signature" for c in out_df.columns if c.strip().upper() == "SIGN"
+    return pd.DataFrame(
+        {
+            "Roll No.": rolls,
+            "Name of the Student": names,
+            "USN": usns,
+            "Answer Booklet No": [""] * len(source_df),
+            "Signature": [""] * len(source_df),
         }
-        if rename_map:
-            out_df = out_df.rename(columns=rename_map)
-        elif "SIGNATURE" not in {c.strip().upper() for c in out_df.columns}:
-            out_df["Signature"] = ""
-
-    return out_df
+    )
 
 
-def to_excel_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
+def apply_border_to_range(ws, min_row: int, min_col: int, max_row: int, max_col: int, border: Border) -> None:
+    for r in range(min_row, max_row + 1):
+        for c in range(min_col, max_col + 1):
+            ws.cell(row=r, column=c).border = border
+
+
+def to_excel_bytes(
+    df: pd.DataFrame,
+    college_name: str,
+    department_name: str,
+    branch_name: str,
+    room_no: str,
+    test_header: str,
+    extra_blank_rows: int = 4,
+) -> bytes:
     wb = Workbook()
     ws = wb.active
-    ws.title = "Selected Data"
-
-    num_cols = max(1, len(df.columns))
-
-    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=num_cols)
-    title_cell = ws.cell(row=1, column=1, value=row1_text.strip())
-    title_cell.font = Font(name="Calibri", size=16, bold=True, color="1F2937")
-    title_cell.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[1].height = 28
-
-    ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=num_cols)
-    subtitle_cell = ws.cell(row=2, column=1, value=row2_text.strip())
-    subtitle_cell.font = Font(name="Calibri", size=14, bold=False, color="000000")
-    subtitle_cell.alignment = Alignment(horizontal="center", vertical="center")
-    ws.row_dimensions[2].height = 18
+    ws.title = "Attendance Sheet"
 
     thin_side = Side(style="thin", color="000000")
-    medium_side = Side(style="medium", color="000000")
-    header_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=medium_side)
-    header_font = Font(name="Calibri", size=12, bold=True, color="000000")
-    data_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
-    data_font = Font(name="Calibri", size=11, bold=False, color="000000")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
 
-    start_row = 3
-    ws.row_dimensions[start_row].height = 22
-    for col_idx, col_name in enumerate(df.columns, start=1):
-        cell = ws.cell(row=start_row, column=col_idx, value=str(col_name))
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="left", vertical="center")
-        cell.border = header_border
+    font_title = Font(name="Times New Roman", size=13, bold=True, color="000000")
+    font_dept = Font(name="Times New Roman", size=12, bold=True, color="000000")
+    font_header = Font(name="Times New Roman", size=11, bold=True, color="000000")
+    font_sub_header = Font(name="Times New Roman", size=10.5, bold=True, color="000000")
+    font_entry = Font(name="Times New Roman", size=11, bold=False, color="000000")
 
-    for row_idx, row in enumerate(df.itertuples(index=False), start=start_row + 1):
-        for col_idx, value in enumerate(row, start=1):
-            if pd.isna(value) or value == "":
-                clean_val = None
-            elif hasattr(value, "tzinfo") and value.tzinfo is not None:
-                clean_val = value.tz_localize(None)
-            else:
-                clean_val = value
-            cell = ws.cell(row=row_idx, column=col_idx, value=clean_val)
-            cell.font = data_font
-            cell.border = data_border
+    align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    align_top_center = Alignment(horizontal="center", vertical="top", wrap_text=True)
+    align_top_left = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
-    for col_idx, col_name in enumerate(df.columns, start=1):
-        col_letter = get_column_letter(col_idx)
-        max_len = max(
-            [len(str(col_name))] + [len(str(v)) for v in df[col_name].fillna("").tolist()]
-        )
-        col_upper = str(col_name).strip().upper()
-        if col_upper == "SIGNATURE":
-            min_width = 18
-        elif col_upper in ("BOOKLET NO.", "BOOKLET NO"):
-            min_width = 16
-        else:
-            min_width = 11
-        ws.column_dimensions[col_letter].width = min(max(max_len + 4, min_width), 45)
+    ws.merge_cells("A1:E1")
+    ws["A1"] = college_name.strip()
+    ws["A1"].font = font_title
+    ws["A1"].alignment = align_center
+    ws.row_dimensions[1].height = 24
+    apply_border_to_range(ws, 1, 1, 1, 5, cell_border)
+
+    ws.merge_cells("A2:E2")
+    ws["A2"] = department_name.strip()
+    ws["A2"].font = font_dept
+    ws["A2"].alignment = align_center
+    ws.row_dimensions[2].height = 22
+    apply_border_to_range(ws, 2, 1, 2, 5, cell_border)
+
+    branch_text = f"BRANCH- {branch_name.strip()}" if branch_name.strip() else "BRANCH-"
+    room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
+
+    ws.merge_cells("A3:B3")
+    ws["A3"] = branch_text
+    ws["A3"].font = font_header
+    ws["A3"].alignment = align_left
+    apply_border_to_range(ws, 3, 1, 3, 2, cell_border)
+
+    ws["C3"] = "ATTENDANCE SHEET"
+    ws["C3"].font = font_sub_header
+    ws["C3"].alignment = align_center
+    ws["C3"].border = cell_border
+
+    ws.merge_cells("D3:E3")
+    ws["D3"] = room_text
+    ws["D3"].font = font_sub_header
+    ws["D3"].alignment = align_left
+    apply_border_to_range(ws, 3, 4, 3, 5, cell_border)
+    ws.row_dimensions[3].height = 22
+
+    ws.merge_cells("A4:A5")
+    ws["A4"] = "Roll\nNo."
+    ws["A4"].font = font_header
+    ws["A4"].alignment = align_top_center
+    apply_border_to_range(ws, 4, 1, 5, 1, cell_border)
+
+    ws.merge_cells("B4:B5")
+    ws["B4"] = "Name of the Student"
+    ws["B4"].font = font_header
+    ws["B4"].alignment = align_top_left
+    apply_border_to_range(ws, 4, 2, 5, 2, cell_border)
+
+    ws.merge_cells("C4:C5")
+    ws["C4"] = "USN"
+    ws["C4"].font = font_header
+    ws["C4"].alignment = align_top_center
+    apply_border_to_range(ws, 4, 3, 5, 3, cell_border)
+
+    ws.merge_cells("D4:E4")
+    ws["D4"] = test_header.strip()
+    ws["D4"].font = font_sub_header
+    ws["D4"].alignment = align_center
+    apply_border_to_range(ws, 4, 4, 4, 5, cell_border)
+
+    ws["D5"] = "Answer Booklet No"
+    ws["D5"].font = font_sub_header
+    ws["D5"].alignment = align_center
+    ws["D5"].border = cell_border
+
+    ws["E5"] = "Signature"
+    ws["E5"].font = font_sub_header
+    ws["E5"].alignment = align_center
+    ws["E5"].border = cell_border
+
+    ws.row_dimensions[4].height = 20
+    ws.row_dimensions[5].height = 20
+
+    current_row = 6
+    for _, row in df.iterrows():
+        roll_val = row["Roll No."]
+        name_val = row["Name of the Student"]
+        usn_val = row["USN"]
+
+        roll_clean = None
+        if not pd.isna(roll_val) and str(roll_val).strip() != "":
+            roll_clean = int(roll_val) if str(roll_val).strip().isdigit() else str(roll_val).strip()
+
+        c1 = ws.cell(row=current_row, column=1, value=roll_clean)
+        c1.font = font_entry
+        c1.alignment = align_center
+        c1.border = cell_border
+
+        c2 = ws.cell(row=current_row, column=2, value=None if pd.isna(name_val) or name_val == "" else str(name_val))
+        c2.font = font_entry
+        c2.alignment = align_left
+        c2.border = cell_border
+
+        c3 = ws.cell(row=current_row, column=3, value=None if pd.isna(usn_val) or usn_val == "" else str(usn_val))
+        c3.font = font_entry
+        c3.alignment = align_center
+        c3.border = cell_border
+
+        c4 = ws.cell(row=current_row, column=4, value=None)
+        c4.font = font_entry
+        c4.alignment = align_center
+        c4.border = cell_border
+
+        c5 = ws.cell(row=current_row, column=5, value=None)
+        c5.font = font_entry
+        c5.alignment = align_center
+        c5.border = cell_border
+
+        ws.row_dimensions[current_row].height = 19
+        current_row += 1
+
+    for _ in range(max(0, extra_blank_rows)):
+        for col_idx in range(1, 6):
+            c = ws.cell(row=current_row, column=col_idx, value=None)
+            c.font = font_entry
+            c.border = cell_border
+        ws.row_dimensions[current_row].height = 19
+        current_row += 1
+
+    for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+        ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+        lbl_cell = ws.cell(row=current_row, column=1, value=label)
+        lbl_cell.font = font_header
+        lbl_cell.alignment = align_center
+        apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+        ws.row_dimensions[current_row].height = 20
+        current_row += 1
+
+    ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+    ws.cell(row=current_row, column=1, value="Name of the Invigilator").font = font_header
+    ws.cell(row=current_row, column=1).alignment = align_center
+
+    ws.cell(row=current_row, column=3, value="Department").font = font_header
+    ws.cell(row=current_row, column=3).alignment = align_center
+
+    ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
+    ws.cell(row=current_row, column=4, value="Signature of the Invigilator").font = font_header
+    ws.cell(row=current_row, column=4).alignment = align_center
+
+    apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+    ws.row_dimensions[current_row].height = 20
+    current_row += 1
+
+    ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+    ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
+    apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+    ws.row_dimensions[current_row].height = 26
+
+    ws.column_dimensions["A"].width = 8
+    ws.column_dimensions["B"].width = 30
+    ws.column_dimensions["C"].width = 21
+    ws.column_dimensions["D"].width = 20
+    ws.column_dimensions["E"].width = 18
 
     ws.sheet_format.baseColWidth = None
     ws.sheet_format.defaultColWidth = 0
     ws.sheet_format.defaultRowHeight = 14.4
     ws.sheet_format.zeroHeight = True
 
-    if num_cols < 16384:
-        next_col_letter = get_column_letter(num_cols + 1)
-        ws.column_dimensions[next_col_letter] = ColumnDimension(
-            ws,
-            min=num_cols + 1,
-            max=16384,
-            width=8.88671875,
-            hidden=True,
-        )
+    ws.column_dimensions["F"] = ColumnDimension(
+        ws,
+        min=6,
+        max=16384,
+        width=8.88671875,
+        hidden=True,
+    )
+
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    ws.print_options.horizontalCentered = True
 
     buffer = io.BytesIO()
     wb.save(buffer)
     return buffer.getvalue()
 
 
-def to_pdf_bytes(df: pd.DataFrame, row1_text: str, row2_text: str) -> bytes:
+def to_pdf_bytes(
+    df: pd.DataFrame,
+    college_name: str,
+    department_name: str,
+    branch_name: str,
+    room_no: str,
+    test_header: str,
+    extra_blank_rows: int = 4,
+) -> bytes:
     buffer = io.BytesIO()
-    use_landscape = len(df.columns) > 5
-    page_size = landscape(A4) if use_landscape else A4
+    page_size = A4
 
     doc = SimpleDocTemplate(
         buffer,
         pagesize=page_size,
-        leftMargin=28,
-        rightMargin=28,
-        topMargin=28,
-        bottomMargin=28,
+        leftMargin=26,
+        rightMargin=26,
+        topMargin=24,
+        bottomMargin=24,
     )
 
     styles = getSampleStyleSheet()
-    font_size = 7.5 if len(df.columns) > 8 else 9.5
-
     title_style = ParagraphStyle(
-        "HeaderRow1",
-        parent=styles["Title"],
-        fontName="Helvetica-Bold",
-        fontSize=15,
-        textColor=colors.HexColor("#1F2937"),
-        alignment=1,
-        spaceAfter=4,
-    )
-    subtitle_style = ParagraphStyle(
-        "HeaderRow2",
+        "TitleCell",
         parent=styles["Normal"],
-        fontName="Helvetica",
+        fontName="Times-Bold",
         fontSize=12.5,
         textColor=colors.black,
         alignment=1,
-        spaceAfter=10,
+        leading=15,
     )
-    header_style = ParagraphStyle(
-        "TableHeader",
+    dept_style = ParagraphStyle(
+        "DeptCell",
         parent=styles["Normal"],
-        fontName="Helvetica-Bold",
-        fontSize=font_size + 0.5,
+        fontName="Times-Bold",
+        fontSize=11.5,
         textColor=colors.black,
-        leading=font_size + 3,
+        alignment=1,
+        leading=14,
     )
-    cell_style = ParagraphStyle(
-        "TableCell",
+    hdr_center = ParagraphStyle(
+        "HdrCenter",
         parent=styles["Normal"],
-        fontName="Helvetica",
-        fontSize=font_size,
+        fontName="Times-Bold",
+        fontSize=10,
         textColor=colors.black,
-        leading=font_size + 2,
+        alignment=1,
+        leading=12.5,
+    )
+    hdr_left = ParagraphStyle(
+        "HdrLeft",
+        parent=styles["Normal"],
+        fontName="Times-Bold",
+        fontSize=10.5,
+        textColor=colors.black,
+        alignment=0,
+        leading=13,
+    )
+    entry_center = ParagraphStyle(
+        "EntryCenter",
+        parent=styles["Normal"],
+        fontName="Times-Roman",
+        fontSize=10,
+        textColor=colors.black,
+        alignment=1,
+        leading=12,
+    )
+    entry_left = ParagraphStyle(
+        "EntryLeft",
+        parent=styles["Normal"],
+        fontName="Times-Roman",
+        fontSize=10,
+        textColor=colors.black,
+        alignment=0,
+        leading=12,
     )
 
-    elements = []
-    if row1_text.strip():
-        elements.append(Paragraph(xml_escape(row1_text.strip()), title_style))
-    if row2_text.strip():
-        elements.append(Paragraph(xml_escape(row2_text.strip()), subtitle_style))
-    elements.append(Spacer(1, 4))
+    branch_text = f"BRANCH- {branch_name.strip()}" if branch_name.strip() else "BRANCH-"
+    room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
 
-    table_data = [[Paragraph(xml_escape(str(col)), header_style) for col in df.columns]]
+    table_data = [
+        [Paragraph(xml_escape(college_name.strip()), title_style), "", "", "", ""],
+        [Paragraph(xml_escape(department_name.strip()), dept_style), "", "", "", ""],
+        [
+            Paragraph(xml_escape(branch_text), hdr_left),
+            "",
+            Paragraph("ATTENDANCE SHEET", hdr_center),
+            Paragraph(xml_escape(room_text), hdr_left),
+            "",
+        ],
+        [
+            Paragraph("Roll<br/>No.", hdr_center),
+            Paragraph("Name of the Student", hdr_left),
+            Paragraph("USN", hdr_center),
+            Paragraph(xml_escape(test_header.strip()), hdr_center),
+            "",
+        ],
+        [
+            "",
+            "",
+            "",
+            Paragraph("Answer Booklet No", hdr_center),
+            Paragraph("Signature", hdr_center),
+        ],
+    ]
+
     for _, row in df.iterrows():
+        roll_s = "" if pd.isna(row["Roll No."]) else str(row["Roll No."])
+        name_s = "" if pd.isna(row["Name of the Student"]) else str(row["Name of the Student"])
+        usn_s = "" if pd.isna(row["USN"]) else str(row["USN"])
         table_data.append(
             [
-                Paragraph(xml_escape("" if pd.isna(v) else str(v)), cell_style)
-                for v in row
+                Paragraph(xml_escape(roll_s), entry_center),
+                Paragraph(xml_escape(name_s), entry_left),
+                Paragraph(xml_escape(usn_s), entry_center),
+                "",
+                "",
             ]
         )
+
+    for _ in range(max(0, extra_blank_rows)):
+        table_data.append(["", "", "", "", ""])
+
+    footer_start = len(table_data)
+    table_data.append([Paragraph("No. of Students Present", hdr_center), "", "", "", ""])
+    table_data.append([Paragraph("No. of Students Absent", hdr_center), "", "", "", ""])
+    table_data.append([Paragraph("Total", hdr_center), "", "", "", ""])
+    table_data.append(
+        [
+            Paragraph("Name of the Invigilator", hdr_center),
+            "",
+            Paragraph("Department", hdr_center),
+            Paragraph("Signature of the Invigilator", hdr_center),
+            "",
+        ]
+    )
+    table_data.append(["", "", "", "", ""])
 
     usable_width = page_size[0] - doc.leftMargin - doc.rightMargin
-    raw_weights = []
-    for col in df.columns:
-        col_str = str(col).strip().upper()
-        if col_str == "SIGNATURE":
-            raw_weights.append(18)
-        elif col_str in ("BOOKLET NO.", "BOOKLET NO"):
-            raw_weights.append(16)
-        else:
-            max_len = max(
-                [len(str(col))] + [len(str(v)) for v in df[col].fillna("").tolist()]
-            )
-            raw_weights.append(max(min(max_len + 3, 36), 8))
-    total_weight = sum(raw_weights) or 1
-    col_widths = [usable_width * (w / total_weight) for w in raw_weights]
+    col_widths = [
+        usable_width * 0.08,
+        usable_width * 0.30,
+        usable_width * 0.22,
+        usable_width * 0.22,
+        usable_width * 0.18,
+    ]
 
-    table = Table(table_data, colWidths=col_widths, repeatRows=1)
-    table.setStyle(
-        TableStyle(
-            [
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.black),
-                ("LINEBELOW", (0, 0), (-1, 0), 1.2, colors.black),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 5),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
+    row_heights = (
+        [22, 20, 20, 18, 18]
+        + [None] * len(df)
+        + [18] * max(0, extra_blank_rows)
+        + [19, 19, 19, 19, 26]
     )
 
-    elements.append(table)
-    doc.build(elements)
+    style_cmds = [
+        ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+        ("SPAN", (0, 0), (4, 0)),
+        ("SPAN", (0, 1), (4, 1)),
+        ("SPAN", (0, 2), (1, 2)),
+        ("SPAN", (3, 2), (4, 2)),
+        ("SPAN", (0, 3), (0, 4)),
+        ("SPAN", (1, 3), (1, 4)),
+        ("SPAN", (2, 3), (2, 4)),
+        ("SPAN", (3, 3), (4, 3)),
+        ("SPAN", (0, footer_start), (1, footer_start)),
+        ("SPAN", (0, footer_start + 1), (1, footer_start + 1)),
+        ("SPAN", (0, footer_start + 2), (1, footer_start + 2)),
+        ("SPAN", (0, footer_start + 3), (1, footer_start + 3)),
+        ("SPAN", (3, footer_start + 3), (4, footer_start + 3)),
+        ("SPAN", (0, footer_start + 4), (1, footer_start + 4)),
+        ("SPAN", (3, footer_start + 4), (4, footer_start + 4)),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("VALIGN", (0, 3), (2, 4), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+    ]
+
+    table = Table(table_data, colWidths=col_widths, rowHeights=row_heights, repeatRows=5)
+    table.setStyle(TableStyle(style_cmds))
+
+    doc.build([table])
     return buffer.getvalue()
 
 
-def render_print_button(df: pd.DataFrame, row1_text: str, row2_text: str) -> None:
-    safe_row1 = f"<div class='row1'>{html.escape(row1_text.strip())}</div>" if row1_text.strip() else ""
-    safe_row2 = f"<div class='row2'>{html.escape(row2_text.strip())}</div>" if row2_text.strip() else ""
-    table_html = df.fillna("").to_html(index=False, escape=True, classes="styled-table")
+def build_sheet_html(
+    df: pd.DataFrame,
+    college_name: str,
+    department_name: str,
+    branch_name: str,
+    room_no: str,
+    test_header: str,
+    extra_blank_rows: int = 4,
+) -> str:
+    branch_text = f"BRANCH- {branch_name.strip()}" if branch_name.strip() else "BRANCH-"
+    room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
+
+    rows_html = [
+        f"<tr><th colspan='5' class='title-row'>{html.escape(college_name.strip())}</th></tr>",
+        f"<tr><th colspan='5' class='dept-row'>{html.escape(department_name.strip())}</th></tr>",
+        (
+            "<tr>"
+            f"<th colspan='2' class='hdr-left'>{html.escape(branch_text)}</th>"
+            "<th class='hdr-center'>ATTENDANCE SHEET</th>"
+            f"<th colspan='2' class='hdr-left'>{html.escape(room_text)}</th>"
+            "</tr>"
+        ),
+        (
+            "<tr>"
+            "<th rowspan='2' class='hdr-top-center' style='width:8%;'>Roll<br/>No.</th>"
+            "<th rowspan='2' class='hdr-top-left' style='width:30%;'>Name of the Student</th>"
+            "<th rowspan='2' class='hdr-top-center' style='width:22%;'>USN</th>"
+            f"<th colspan='2' class='hdr-center' style='width:40%;'>{html.escape(test_header.strip())}</th>"
+            "</tr>"
+        ),
+        (
+            "<tr>"
+            "<th class='hdr-center' style='width:22%;'>Answer Booklet No</th>"
+            "<th class='hdr-center' style='width:18%;'>Signature</th>"
+            "</tr>"
+        ),
+    ]
+
+    for _, row in df.iterrows():
+        roll_s = html.escape("" if pd.isna(row["Roll No."]) else str(row["Roll No."]))
+        name_s = html.escape("" if pd.isna(row["Name of the Student"]) else str(row["Name of the Student"]))
+        usn_s = html.escape("" if pd.isna(row["USN"]) else str(row["USN"]))
+        rows_html.append(
+            "<tr>"
+            f"<td class='entry-center'>{roll_s}</td>"
+            f"<td class='entry-left'>{name_s}</td>"
+            f"<td class='entry-center'>{usn_s}</td>"
+            "<td>&nbsp;</td>"
+            "<td>&nbsp;</td>"
+            "</tr>"
+        )
+
+    for _ in range(max(0, extra_blank_rows)):
+        rows_html.append(
+            "<tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>"
+        )
+
+    for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+        rows_html.append(
+            f"<tr><th colspan='2' class='hdr-center'>{label}</th><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>"
+        )
+
+    rows_html.append(
+        "<tr>"
+        "<th colspan='2' class='hdr-center'>Name of the Invigilator</th>"
+        "<th class='hdr-center'>Department</th>"
+        "<th colspan='2' class='hdr-center'>Signature of the Invigilator</th>"
+        "</tr>"
+    )
+    rows_html.append(
+        "<tr class='sig-row'><td colspan='2'>&nbsp;</td><td>&nbsp;</td><td colspan='2'>&nbsp;</td></tr>"
+    )
+
+    return f"<table class='att-table'>{''.join(rows_html)}</table>"
+
+
+SHEET_CSS = """
+.att-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: 'Times New Roman', Times, serif;
+    color: #000000;
+    background-color: #ffffff;
+}
+.att-table th, .att-table td {
+    border: 1px solid #000000;
+    padding: 5px 7px;
+    background-color: transparent;
+}
+.att-table th {
+    font-weight: 700;
+}
+.att-table td {
+    font-weight: 400;
+    font-size: 14px;
+}
+.title-row {
+    text-align: center;
+    font-size: 17px;
+}
+.dept-row {
+    text-align: center;
+    font-size: 16px;
+}
+.hdr-center {
+    text-align: center;
+    font-size: 14px;
+}
+.hdr-left {
+    text-align: left;
+    font-size: 14px;
+}
+.hdr-top-center {
+    text-align: center;
+    vertical-align: top;
+    font-size: 14px;
+}
+.hdr-top-left {
+    text-align: left;
+    vertical-align: top;
+    font-size: 14px;
+}
+.entry-center {
+    text-align: center;
+}
+.entry-left {
+    text-align: left;
+}
+.sig-row td {
+    height: 30px;
+}
+"""
+
+
+def render_print_button(
+    df: pd.DataFrame,
+    college_name: str,
+    department_name: str,
+    branch_name: str,
+    room_no: str,
+    test_header: str,
+    extra_blank_rows: int = 4,
+) -> None:
+    table_html = build_sheet_html(
+        df,
+        college_name,
+        department_name,
+        branch_name,
+        room_no,
+        test_header,
+        extra_blank_rows,
+    )
 
     print_component = f"""
     <style>
-        body {{ margin: 0; font-family: Calibri, Arial, sans-serif; }}
+        body {{ margin: 0; font-family: Arial, sans-serif; }}
         .print-btn {{
             background-color: #1F2937; color: white; border: none;
             padding: 9px 18px; border-radius: 6px; font-size: 14px;
@@ -366,26 +735,15 @@ def render_print_button(df: pd.DataFrame, row1_text: str, row2_text: str) -> Non
         }}
         .print-btn:hover {{ background-color: #111827; }}
         .print-area {{ display: none; }}
-
+        {SHEET_CSS}
         @media print {{
             .no-print {{ display: none !important; }}
             .print-area {{ display: block !important; }}
-            .row1 {{
-                text-align: center; font-size: 20px; font-weight: 700;
-                color: #1F2937; margin-bottom: 4px;
-            }}
-            .row2 {{
-                text-align: center; font-size: 16px; font-weight: 400;
-                color: #000000; margin-bottom: 12px;
-            }}
-            .styled-table {{ width: 100%; border-collapse: collapse; font-size: 12px; }}
-            .styled-table th {{
-                background-color: transparent !important; color: #000000 !important;
-                font-weight: 800; font-size: 13px;
-                text-align: left; padding: 6px;
-                border: 1px solid #000000; border-bottom: 2px solid #000000;
-            }}
-            .styled-table td {{ padding: 6px; border: 1px solid #000000; }}
+            .att-table th, .att-table td {{ padding: 4px 6px; }}
+            .att-table td {{ font-size: 12px; }}
+            .title-row {{ font-size: 15px; }}
+            .dept-row {{ font-size: 14px; }}
+            .hdr-center, .hdr-left, .hdr-top-center, .hdr-top-left {{ font-size: 12px; }}
         }}
     </style>
 
@@ -393,8 +751,6 @@ def render_print_button(df: pd.DataFrame, row1_text: str, row2_text: str) -> Non
         <button class="print-btn" onclick="window.print()">Print Table</button>
     </div>
     <div class="print-area">
-        {safe_row1}
-        {safe_row2}
         {table_html}
     </div>
     """
@@ -537,18 +893,31 @@ if st.session_state.get("file_signature") != file_signature:
     st.session_state.range_stop = ""
 
 with st.sidebar:
-    st.header("2. Table Settings")
-    selected_columns = st.multiselect(
-        "Select Columns (in desired order)",
-        options=all_columns,
-        default=all_columns,
-    )
-    add_booklet_col = st.checkbox('Add "Booklet No." column after NAME', value=True)
-    add_signature_col = st.checkbox('Add "Signature" column', value=True)
+    st.header("2. Sheet Header Details")
+    college_name = st.text_input("College Name", value="R.V. COLLEGE OF ENGINEERING")
+    department_name = st.text_input("Department Name", value="DEPARTMENT OF CHEMISTRY")
+    branch_name = st.text_input("Branch (Optional)", value="", placeholder="e.g., CSE")
+    room_no = st.text_input("Room No (Optional)", value="", placeholder="e.g., 101")
+    test_header = st.text_input("Test & Date Header", value="Test -I, Date:14.10.2026")
+    extra_blank_rows = st.number_input("Extra Blank Rows", min_value=0, max_value=30, value=4, step=1)
 
-if not selected_columns:
-    st.warning("Select at least one column from the sidebar to continue.")
-    st.stop()
+    st.header("3. Column Mapping")
+    roll_options = ["[Auto 1, 2, 3...]"] + all_columns
+    default_roll_idx = 0
+    for idx, col in enumerate(all_columns):
+        if any(k in col.lower() for k in ("roll", "seat", "sl")):
+            default_roll_idx = idx + 1
+            break
+
+    roll_col = st.selectbox("Roll No. Column", options=roll_options, index=default_roll_idx)
+
+    name_options = ["[None]"] + all_columns
+    default_name_idx = guess_column_index(all_columns, ["name", "student"], fallback=0) + 1
+    name_col = st.selectbox("Name of the Student Column", options=name_options, index=default_name_idx)
+
+    usn_options = ["[None]"] + all_columns
+    default_usn_idx = guess_column_index(all_columns, ["usn", "reg", "id"], fallback=0) + 1
+    usn_col = st.selectbox("USN Column", options=usn_options, index=default_usn_idx)
 
 st.subheader("1. Select Records by Range")
 
@@ -569,7 +938,7 @@ with q3:
     stop_range = st.text_input(
         "Stop Range",
         key="range_stop",
-        placeholder="e.g., 40, RVCE26BAI050, M",
+        placeholder="e.g., 20, RVCE26BAI050, M",
     )
 
 range_matched: list[int] = []
@@ -579,7 +948,7 @@ if start_range.strip() or stop_range.strip():
     if range_matched:
         with st.expander(f"Preview matched rows ({len(range_matched)})", expanded=False):
             st.dataframe(
-                raw_df.iloc[range_matched][selected_columns],
+                raw_df.iloc[range_matched],
                 use_container_width=True,
                 hide_index=True,
             )
@@ -587,16 +956,12 @@ if start_range.strip() or stop_range.strip():
 render_basket_action_bar(range_matched, "range", f"{range_field} Range")
 
 st.divider()
-st.subheader("2. Selection Basket & Table Preview")
-
-preview_col_df = apply_extra_columns(
-    raw_df.iloc[:0][selected_columns], add_booklet_col, add_signature_col
-)
+st.subheader("2. Selection Basket & Attendance Sheet Preview")
 
 m1, m2, m3 = st.columns(3)
 m1.metric("Total Rows in File", len(raw_df))
-m2.metric("Rows in Selection Basket", len(st.session_state.basket_indices))
-m3.metric("Output Columns", len(preview_col_df.columns))
+m2.metric("Selected Students", len(st.session_state.basket_indices))
+m3.metric("Extra Blank Rows", int(extra_blank_rows))
 
 ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1, 1, 1, 1, 1.5])
 ctrl1.button(
@@ -636,28 +1001,19 @@ ordered_indices = (
     if keep_sheet_order
     else list(st.session_state.basket_indices)
 )
-final_df = apply_extra_columns(
-    raw_df.iloc[ordered_indices][selected_columns],
-    add_booklet_col,
-    add_signature_col,
-)
-
-st.markdown(
-    f"<div style='text-align:center; font-size:22px; font-weight:700; color:#1F2937;'>{html.escape(HEADER_ROW_1)}</div>"
-    f"<div style='text-align:center; font-size:17px; margin-bottom:12px;'>{html.escape(HEADER_ROW_2)}</div>",
-    unsafe_allow_html=True,
-)
+selected_source_df = raw_df.iloc[ordered_indices].copy()
+attendance_df = build_attendance_df(selected_source_df, roll_col, name_col, usn_col)
 
 edit_basket = st.checkbox("Remove individual rows from basket")
 if edit_basket:
-    drop_df = final_df.copy()
+    drop_df = attendance_df[["Roll No.", "Name of the Student", "USN"]].copy()
     drop_df.insert(0, "Remove", False)
     edited_basket = st.data_editor(
         drop_df,
         use_container_width=True,
         hide_index=True,
         column_config={"Remove": st.column_config.CheckboxColumn("Remove", default=False)},
-        disabled=list(final_df.columns),
+        disabled=["Roll No.", "Name of the Student", "USN"],
         key="basket_drop_editor",
     )
     rows_to_drop = [
@@ -672,19 +1028,42 @@ if edit_basket:
         args=(rows_to_drop, "Basket Editor"),
     )
 else:
-    st.dataframe(final_df, use_container_width=True, hide_index=True)
+    preview_html = build_sheet_html(
+        attendance_df,
+        college_name,
+        department_name,
+        branch_name,
+        room_no,
+        test_header,
+        int(extra_blank_rows),
+    )
+    st.markdown(
+        f"<style>{SHEET_CSS}</style><div style='background:#ffffff; padding:14px; border-radius:6px; overflow-x:auto;'>{preview_html}</div>",
+        unsafe_allow_html=True,
+    )
 
 st.divider()
 st.subheader("3. Export & Print")
 
-base_filename = HEADER_ROW_1.replace(" ", "_")
+base_filename = (
+    "".join(c if c.isalnum() or c in (" ", "_", "-") else "_" for c in department_name).strip()
+    or "Attendance_Sheet"
+).replace(" ", "_")
 
 c1, c2, c3 = st.columns(3)
 
 with c1:
     st.download_button(
         label="Download Excel (.xlsx)",
-        data=to_excel_bytes(final_df, HEADER_ROW_1, HEADER_ROW_2),
+        data=to_excel_bytes(
+            attendance_df,
+            college_name,
+            department_name,
+            branch_name,
+            room_no,
+            test_header,
+            int(extra_blank_rows),
+        ),
         file_name=f"{base_filename}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
@@ -693,11 +1072,27 @@ with c1:
 with c2:
     st.download_button(
         label="Download PDF (.pdf)",
-        data=to_pdf_bytes(final_df, HEADER_ROW_1, HEADER_ROW_2),
+        data=to_pdf_bytes(
+            attendance_df,
+            college_name,
+            department_name,
+            branch_name,
+            room_no,
+            test_header,
+            int(extra_blank_rows),
+        ),
         file_name=f"{base_filename}.pdf",
         mime="application/pdf",
         use_container_width=True,
     )
 
 with c3:
-    render_print_button(final_df, HEADER_ROW_1, HEADER_ROW_2)
+    render_print_button(
+        attendance_df,
+        college_name,
+        department_name,
+        branch_name,
+        room_no,
+        test_header,
+        int(extra_blank_rows),
+    )
