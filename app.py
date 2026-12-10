@@ -196,6 +196,8 @@ def to_excel_bytes(
 
     thin_side = Side(style="thin", color="000000")
     cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+    branch_left_border = Border(left=thin_side, right=None, top=thin_side, bottom=thin_side)
+    branch_right_border = Border(left=None, right=thin_side, top=thin_side, bottom=thin_side)
 
     font_title = Font(name="Times New Roman", size=13, bold=True, color="000000")
     font_dept = Font(name="Times New Roman", size=12, bold=True, color="000000")
@@ -205,6 +207,8 @@ def to_excel_bytes(
 
     align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
     align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+    align_left_nowrap = Alignment(horizontal="left", vertical="center", wrap_text=False)
+    align_right = Alignment(horizontal="right", vertical="center", wrap_text=True)
     align_top_center = Alignment(horizontal="center", vertical="top", wrap_text=True)
     align_top_left = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
@@ -222,14 +226,17 @@ def to_excel_bytes(
     ws.row_dimensions[2].height = 22
     apply_border_to_range(ws, 2, 1, 2, 5, cell_border)
 
-    branch_text = f"BRANCH- {branch_name.strip()}" if branch_name.strip() else "BRANCH-"
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
 
-    ws.merge_cells("A3:B3")
-    ws["A3"] = branch_text
+    ws["A3"] = "BRANCH-"
     ws["A3"].font = font_header
-    ws["A3"].alignment = align_left
-    apply_border_to_range(ws, 3, 1, 3, 2, cell_border)
+    ws["A3"].alignment = align_left_nowrap
+    ws["A3"].border = branch_left_border
+
+    ws["B3"] = branch_name.strip()
+    ws["B3"].font = font_header
+    ws["B3"].alignment = align_right
+    ws["B3"].border = branch_right_border
 
     ws["C3"] = "ATTENDANCE SHEET"
     ws["C3"].font = font_sub_header
@@ -355,7 +362,7 @@ def to_excel_bytes(
     apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
     ws.row_dimensions[current_row].height = 26
 
-    ws.column_dimensions["A"].width = 8
+    ws.column_dimensions["A"].width = 11.5
     ws.column_dimensions["B"].width = 30
     ws.column_dimensions["C"].width = 21
     ws.column_dimensions["D"].width = 20
@@ -444,6 +451,15 @@ def to_pdf_bytes(
         alignment=0,
         leading=13,
     )
+    hdr_right = ParagraphStyle(
+        "HdrRight",
+        parent=styles["Normal"],
+        fontName="Times-Bold",
+        fontSize=10.5,
+        textColor=colors.black,
+        alignment=2,
+        leading=13,
+    )
     entry_center = ParagraphStyle(
         "EntryCenter",
         parent=styles["Normal"],
@@ -463,14 +479,39 @@ def to_pdf_bytes(
         leading=12,
     )
 
-    branch_text = f"BRANCH- {branch_name.strip()}" if branch_name.strip() else "BRANCH-"
+    usable_width = page_size[0] - doc.leftMargin - doc.rightMargin
+    col_widths = [
+        usable_width * 0.08,
+        usable_width * 0.30,
+        usable_width * 0.22,
+        usable_width * 0.22,
+        usable_width * 0.18,
+    ]
+
+    branch_inner_width = col_widths[0] + col_widths[1] - 8
+    branch_cell = Table(
+        [[Paragraph("BRANCH-", hdr_left), Paragraph(xml_escape(branch_name.strip()), hdr_right)]],
+        colWidths=[branch_inner_width * 0.45, branch_inner_width * 0.55],
+    )
+    branch_cell.setStyle(
+        TableStyle(
+            [
+                ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                ("TOPPADDING", (0, 0), (-1, -1), 0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ]
+        )
+    )
+
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
 
     table_data = [
         [Paragraph(xml_escape(college_name.strip()), title_style), "", "", "", ""],
         [Paragraph(xml_escape(department_name.strip()), dept_style), "", "", "", ""],
         [
-            Paragraph(xml_escape(branch_text), hdr_left),
+            branch_cell,
             "",
             Paragraph("ATTENDANCE SHEET", hdr_center),
             Paragraph(xml_escape(room_text), hdr_left),
@@ -524,15 +565,6 @@ def to_pdf_bytes(
     )
     table_data.append(["", "", "", "", ""])
 
-    usable_width = page_size[0] - doc.leftMargin - doc.rightMargin
-    col_widths = [
-        usable_width * 0.08,
-        usable_width * 0.30,
-        usable_width * 0.22,
-        usable_width * 0.22,
-        usable_width * 0.18,
-    ]
-
     row_heights = (
         [22, 20, 20, 18, 18]
         + [None] * len(df)
@@ -581,7 +613,7 @@ def build_sheet_html(
     test_header: str,
     extra_blank_rows: int = 4,
 ) -> str:
-    branch_text = f"BRANCH- {branch_name.strip()}" if branch_name.strip() else "BRANCH-"
+    safe_branch_val = html.escape(branch_name.strip())
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
 
     rows_html = [
@@ -589,7 +621,7 @@ def build_sheet_html(
         f"<tr><th colspan='5' class='dept-row'>{html.escape(department_name.strip())}</th></tr>",
         (
             "<tr>"
-            f"<th colspan='2' class='hdr-left'>{html.escape(branch_text)}</th>"
+            f"<th colspan='2' class='branch-cell'><div class='branch-flex'><span>BRANCH-</span><span>{safe_branch_val}</span></div></th>"
             "<th class='hdr-center'>ATTENDANCE SHEET</th>"
             f"<th colspan='2' class='hdr-left'>{html.escape(room_text)}</th>"
             "</tr>"
@@ -649,58 +681,69 @@ def build_sheet_html(
 
 
 SHEET_CSS = """
-.att-table {
+table.att-table {
     width: 100%;
     border-collapse: collapse;
     font-family: 'Times New Roman', Times, serif;
     color: #000000;
     background-color: #ffffff;
 }
-.att-table th, .att-table td {
-    border: 1px solid #000000;
-    padding: 5px 7px;
-    background-color: transparent;
+table.att-table th,
+table.att-table td {
+    border: 1px solid #000000 !important;
+    padding: 5px 7px !important;
+    background-color: transparent !important;
+    color: #000000 !important;
 }
-.att-table th {
-    font-weight: 700;
+table.att-table th {
+    font-weight: 700 !important;
 }
-.att-table td {
-    font-weight: 400;
+table.att-table td {
+    font-weight: 400 !important;
     font-size: 14px;
 }
-.title-row {
-    text-align: center;
+table.att-table th.title-row {
+    text-align: center !important;
     font-size: 17px;
 }
-.dept-row {
-    text-align: center;
+table.att-table th.dept-row {
+    text-align: center !important;
     font-size: 16px;
 }
-.hdr-center {
-    text-align: center;
+table.att-table th.branch-cell {
     font-size: 14px;
 }
-.hdr-left {
-    text-align: left;
+.branch-flex {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    width: 100%;
+}
+table.att-table th.hdr-center {
+    text-align: center !important;
     font-size: 14px;
 }
-.hdr-top-center {
-    text-align: center;
-    vertical-align: top;
+table.att-table th.hdr-left {
+    text-align: left !important;
     font-size: 14px;
 }
-.hdr-top-left {
-    text-align: left;
-    vertical-align: top;
+table.att-table th.hdr-top-center {
+    text-align: center !important;
+    vertical-align: top !important;
     font-size: 14px;
 }
-.entry-center {
-    text-align: center;
+table.att-table th.hdr-top-left {
+    text-align: left !important;
+    vertical-align: top !important;
+    font-size: 14px;
 }
-.entry-left {
-    text-align: left;
+table.att-table td.entry-center {
+    text-align: center !important;
 }
-.sig-row td {
+table.att-table td.entry-left {
+    text-align: left !important;
+}
+table.att-table tr.sig-row td {
     height: 30px;
 }
 """
@@ -739,11 +782,15 @@ def render_print_button(
         @media print {{
             .no-print {{ display: none !important; }}
             .print-area {{ display: block !important; }}
-            .att-table th, .att-table td {{ padding: 4px 6px; }}
-            .att-table td {{ font-size: 12px; }}
-            .title-row {{ font-size: 15px; }}
-            .dept-row {{ font-size: 14px; }}
-            .hdr-center, .hdr-left, .hdr-top-center, .hdr-top-left {{ font-size: 12px; }}
+            table.att-table th, table.att-table td {{ padding: 4px 6px !important; }}
+            table.att-table td {{ font-size: 12px; }}
+            table.att-table th.title-row {{ font-size: 15px; }}
+            table.att-table th.dept-row {{ font-size: 14px; }}
+            table.att-table th.branch-cell,
+            table.att-table th.hdr-center,
+            table.att-table th.hdr-left,
+            table.att-table th.hdr-top-center,
+            table.att-table th.hdr-top-left {{ font-size: 12px; }}
         }}
     </style>
 
