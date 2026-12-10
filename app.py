@@ -228,7 +228,7 @@ def to_excel_bytes(
 
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
 
-    ws["A3"] = "BRANCH-"
+    ws["A3"] = "BRANCH:"
     ws["A3"].font = font_header
     ws["A3"].alignment = align_left_nowrap
     ws["A3"].border = branch_left_border
@@ -943,9 +943,9 @@ with st.sidebar:
     st.header("2. Sheet Header Details")
     college_name = st.text_input("College Name", value="R.V. COLLEGE OF ENGINEERING")
     department_name = st.text_input("Department Name", value="DEPARTMENT OF CHEMISTRY")
-    branch_name = st.text_input("Branch (Optional)", value="", placeholder="e.g., CSE")
-    room_no = st.text_input("Room No (Optional)", value="", placeholder="e.g., 101")
-    test_header = st.text_input("Test & Date Header", value="Test -I, Date:14.10.2026")
+    branch_name = st.text_input("Branch", value="", placeholder="Enter Branch")
+    room_no = st.text_input("Room No", value="", placeholder="Enter Room No.")
+    test_header = st.text_input("Test & Date Header", value="", placeholder="Enter Text Name and Date")
     extra_blank_rows = st.number_input("Extra Blank Rows", min_value=0, max_value=30, value=4, step=1)
 
     st.header("3. Column Mapping")
