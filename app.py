@@ -17,6 +17,8 @@ from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Table, T
 
 st.set_page_config(page_title="Spreadsheet", layout="wide")
 
+FOOTER_EQUIV_ROWS = 5
+
 
 def clean_cell_str(value) -> str:
     if pd.isna(value):
@@ -179,8 +181,42 @@ def build_attendance_df(
 def split_into_pages(df: pd.DataFrame, rows_per_page: int) -> list[pd.DataFrame]:
     if df.empty:
         return [df]
-    step = max(1, int(rows_per_page))
-    return [df.iloc[i : i + step].copy() for i in range(0, len(df), step)]
+    last_cap = max(1, int(rows_per_page))
+    non_last_cap = last_cap + FOOTER_EQUIV_ROWS
+    pages = []
+    start = 0
+    total = len(df)
+    while start < total:
+        remaining = total - start
+        if remaining <= last_cap:
+            pages.append(df.iloc[start:total].copy())
+            break
+        if remaining <= non_last_cap:
+            pages.append(df.iloc[start : start + last_cap].copy())
+            start += last_cap
+        else:
+            pages.append(df.iloc[start : start + non_last_cap].copy())
+            start += non_last_cap
+    return pages
+
+
+def count_pages(total_rows: int, rows_per_page: int) -> int:
+    if total_rows <= 0:
+        return 0
+    last_cap = max(1, int(rows_per_page))
+    non_last_cap = last_cap + FOOTER_EQUIV_ROWS
+    pages = 0
+    start = 0
+    while start < total_rows:
+        remaining = total_rows - start
+        pages += 1
+        if remaining <= last_cap:
+            break
+        if remaining <= non_last_cap:
+            start += last_cap
+        else:
+            start += non_last_cap
+    return pages
 
 
 def apply_border_to_range(ws, min_row: int, min_col: int, max_row: int, max_col: int, border: Border) -> None:
@@ -226,6 +262,8 @@ def to_excel_bytes(
     current_row = 1
 
     for page_idx, page_df in enumerate(pages):
+        is_last_page = page_idx == len(pages) - 1
+
         r1 = current_row
         ws.merge_cells(start_row=r1, start_column=1, end_row=r1, end_column=5)
         ws.cell(row=r1, column=1, value=college_name.strip()).font = font_title
@@ -293,9 +331,10 @@ def to_excel_bytes(
         ws.row_dimensions[r5].height = 19
 
         current_row = r5 + 1
-        blanks_this_page = max(0, extra_blank_rows) if page_idx == len(pages) - 1 else 0
+        blanks_this_page = max(0, extra_blank_rows) if is_last_page else 0
         body_row_count = len(page_df) + blanks_this_page
-        entry_height = min(21.0, max(16.0, 520.0 / max(1, body_row_count)))
+        available_body_height = 520.0 if is_last_page else 620.0
+        entry_height = min(21.0, max(16.0, available_body_height / max(1, body_row_count)))
 
         for _, row in page_df.iterrows():
             roll_val = row["Roll No."]
@@ -342,39 +381,38 @@ def to_excel_bytes(
             ws.row_dimensions[current_row].height = entry_height
             current_row += 1
 
-        for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+        if is_last_page:
+            for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+                ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+                lbl_cell = ws.cell(row=current_row, column=1, value=label)
+                lbl_cell.font = font_header
+                lbl_cell.alignment = align_center
+                apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+                ws.row_dimensions[current_row].height = 19
+                current_row += 1
+
             ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
-            lbl_cell = ws.cell(row=current_row, column=1, value=label)
-            lbl_cell.font = font_header
-            lbl_cell.alignment = align_center
+            ws.cell(row=current_row, column=1, value="Name of the Invigilator").font = font_header
+            ws.cell(row=current_row, column=1).alignment = align_center
+
+            ws.cell(row=current_row, column=3, value="Department").font = font_header
+            ws.cell(row=current_row, column=3).alignment = align_center
+
+            ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
+            ws.cell(row=current_row, column=4, value="Signature of the Invigilator").font = font_header
+            ws.cell(row=current_row, column=4).alignment = align_center
+
             apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
             ws.row_dimensions[current_row].height = 19
             current_row += 1
 
-        ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
-        ws.cell(row=current_row, column=1, value="Name of the Invigilator").font = font_header
-        ws.cell(row=current_row, column=1).alignment = align_center
-
-        ws.cell(row=current_row, column=3, value="Department").font = font_header
-        ws.cell(row=current_row, column=3).alignment = align_center
-
-        ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
-        ws.cell(row=current_row, column=4, value="Signature of the Invigilator").font = font_header
-        ws.cell(row=current_row, column=4).alignment = align_center
-
-        apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
-        ws.row_dimensions[current_row].height = 19
-        current_row += 1
-
-        ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
-        ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
-        apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
-        ws.row_dimensions[current_row].height = 24
-        page_end_row = current_row
-        current_row += 1
-
-        if page_idx < len(pages) - 1:
-            ws.row_breaks.append(Break(id=page_end_row))
+            ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+            ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
+            apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+            ws.row_dimensions[current_row].height = 24
+            current_row += 1
+        else:
+            ws.row_breaks.append(Break(id=current_row - 1))
 
     ws.column_dimensions["A"].width = 11.5
     ws.column_dimensions["B"].width = 30
@@ -514,6 +552,8 @@ def to_pdf_bytes(
     elements = []
 
     for page_idx, page_df in enumerate(pages):
+        is_last_page = page_idx == len(pages) - 1
+
         branch_cell = Table(
             [[Paragraph("BRANCH-", hdr_left), Paragraph(xml_escape(branch_name.strip()), hdr_right)]],
             colWidths=[branch_inner_width * 0.45, branch_inner_width * 0.55],
@@ -570,32 +610,15 @@ def to_pdf_bytes(
                 ]
             )
 
-        blanks_this_page = max(0, extra_blank_rows) if page_idx == len(pages) - 1 else 0
+        blanks_this_page = max(0, extra_blank_rows) if is_last_page else 0
         for _ in range(blanks_this_page):
             table_data.append(["", "", "", "", ""])
 
-        footer_start = len(table_data)
-        table_data.append([Paragraph("No. of Students Present", hdr_center), "", "", "", ""])
-        table_data.append([Paragraph("No. of Students Absent", hdr_center), "", "", "", ""])
-        table_data.append([Paragraph("Total", hdr_center), "", "", "", ""])
-        table_data.append(
-            [
-                Paragraph("Name of the Invigilator", hdr_center),
-                "",
-                Paragraph("Department", hdr_center),
-                Paragraph("Signature of the Invigilator", hdr_center),
-                "",
-            ]
-        )
-        table_data.append(["", "", "", "", ""])
-
         header_heights = [22, 20, 20, 18, 18]
-        footer_heights = [19, 19, 19, 19, 26]
+        footer_heights = [19, 19, 19, 19, 26] if is_last_page else []
         body_count = len(page_df) + blanks_this_page
         fixed_h = sum(header_heights) + sum(footer_heights)
         entry_h = min(21.5, max(14.5, (usable_height - fixed_h) / max(1, body_count)))
-
-        row_heights = header_heights + [entry_h] * body_count + footer_heights
 
         style_cmds = [
             ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
@@ -607,13 +630,6 @@ def to_pdf_bytes(
             ("SPAN", (1, 3), (1, 4)),
             ("SPAN", (2, 3), (2, 4)),
             ("SPAN", (3, 3), (4, 3)),
-            ("SPAN", (0, footer_start), (1, footer_start)),
-            ("SPAN", (0, footer_start + 1), (1, footer_start + 1)),
-            ("SPAN", (0, footer_start + 2), (1, footer_start + 2)),
-            ("SPAN", (0, footer_start + 3), (1, footer_start + 3)),
-            ("SPAN", (3, footer_start + 3), (4, footer_start + 3)),
-            ("SPAN", (0, footer_start + 4), (1, footer_start + 4)),
-            ("SPAN", (3, footer_start + 4), (4, footer_start + 4)),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
             ("VALIGN", (0, 3), (2, 4), "TOP"),
             ("TOPPADDING", (0, 0), (-1, -1), 2),
@@ -622,11 +638,39 @@ def to_pdf_bytes(
             ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ]
 
+        if is_last_page:
+            footer_start = len(table_data)
+            table_data.append([Paragraph("No. of Students Present", hdr_center), "", "", "", ""])
+            table_data.append([Paragraph("No. of Students Absent", hdr_center), "", "", "", ""])
+            table_data.append([Paragraph("Total", hdr_center), "", "", "", ""])
+            table_data.append(
+                [
+                    Paragraph("Name of the Invigilator", hdr_center),
+                    "",
+                    Paragraph("Department", hdr_center),
+                    Paragraph("Signature of the Invigilator", hdr_center),
+                    "",
+                ]
+            )
+            table_data.append(["", "", "", "", ""])
+            style_cmds.extend(
+                [
+                    ("SPAN", (0, footer_start), (1, footer_start)),
+                    ("SPAN", (0, footer_start + 1), (1, footer_start + 1)),
+                    ("SPAN", (0, footer_start + 2), (1, footer_start + 2)),
+                    ("SPAN", (0, footer_start + 3), (1, footer_start + 3)),
+                    ("SPAN", (3, footer_start + 3), (4, footer_start + 3)),
+                    ("SPAN", (0, footer_start + 4), (1, footer_start + 4)),
+                    ("SPAN", (3, footer_start + 4), (4, footer_start + 4)),
+                ]
+            )
+
+        row_heights = header_heights + [entry_h] * body_count + footer_heights
         table = Table(table_data, colWidths=col_widths, rowHeights=row_heights)
         table.setStyle(TableStyle(style_cmds))
         elements.append(table)
 
-        if page_idx < len(pages) - 1:
+        if not is_last_page:
             elements.append(PageBreak())
 
     doc.build(elements)
@@ -641,6 +685,7 @@ def build_single_page_html(
     room_no: str,
     test_header: str,
     extra_blank_rows: int = 0,
+    include_footer: bool = True,
 ) -> str:
     safe_branch_val = html.escape(branch_name.strip())
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
@@ -690,21 +735,22 @@ def build_single_page_html(
             "<tr><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>"
         )
 
-    for label in ("No. of Students Present", "No. of Students Absent", "Total"):
-        rows_html.append(
-            f"<tr><th colspan='2' class='hdr-center'>{label}</th><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>"
-        )
+    if include_footer:
+        for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+            rows_html.append(
+                f"<tr><th colspan='2' class='hdr-center'>{label}</th><td>&nbsp;</td><td>&nbsp;</td><td>&nbsp;</td></tr>"
+            )
 
-    rows_html.append(
-        "<tr>"
-        "<th colspan='2' class='hdr-center'>Name of the Invigilator</th>"
-        "<th class='hdr-center'>Department</th>"
-        "<th colspan='2' class='hdr-center'>Signature of the Invigilator</th>"
-        "</tr>"
-    )
-    rows_html.append(
-        "<tr class='sig-row'><td colspan='2'>&nbsp;</td><td>&nbsp;</td><td colspan='2'>&nbsp;</td></tr>"
-    )
+        rows_html.append(
+            "<tr>"
+            "<th colspan='2' class='hdr-center'>Name of the Invigilator</th>"
+            "<th class='hdr-center'>Department</th>"
+            "<th colspan='2' class='hdr-center'>Signature of the Invigilator</th>"
+            "</tr>"
+        )
+        rows_html.append(
+            "<tr class='sig-row'><td colspan='2'>&nbsp;</td><td>&nbsp;</td><td colspan='2'>&nbsp;</td></tr>"
+        )
 
     return f"<table class='att-table'>{''.join(rows_html)}</table>"
 
@@ -724,7 +770,8 @@ def build_paginated_html(
     total_pages = len(pages)
     blocks = []
     for idx, page_df in enumerate(pages):
-        blanks = max(0, extra_blank_rows) if idx == total_pages - 1 else 0
+        is_last_page = idx == total_pages - 1
+        blanks = max(0, extra_blank_rows) if is_last_page else 0
         page_table = build_single_page_html(
             page_df,
             college_name,
@@ -733,6 +780,7 @@ def build_paginated_html(
             room_no,
             test_header,
             blanks,
+            include_footer=is_last_page,
         )
         label_html = (
             f"<div class='page-label'>Page {idx + 1} of {total_pages} ({len(page_df)} students)</div>"
@@ -1039,7 +1087,7 @@ with st.sidebar:
     branch_name = st.text_input("Branch (Optional)", value="", placeholder="e.g., CSE")
     room_no = st.text_input("Room No (Optional)", value="", placeholder="e.g., 101")
     test_header = st.text_input("Test & Date Header", value="Test -I, Date:14.10.2026")
-    rows_per_page = st.number_input("Student Rows per Page", min_value=5, max_value=45, value=25, step=1)
+    rows_per_page = st.number_input("Student Rows on Last Page (with Footer)", min_value=5, max_value=45, value=25, step=1)
     extra_blank_rows = st.number_input("Extra Blank Rows (Last Page)", min_value=0, max_value=20, value=0, step=1)
 
     st.header("3. Column Mapping")
@@ -1100,7 +1148,7 @@ st.divider()
 st.subheader("2. Selection Basket & Attendance Sheet Preview")
 
 selected_count = len(st.session_state.basket_indices)
-total_pages = max(1, (selected_count + int(rows_per_page) - 1) // int(rows_per_page)) if selected_count else 0
+total_pages = count_pages(selected_count, int(rows_per_page))
 
 m1, m2, m3 = st.columns(3)
 m1.metric("Total Rows in File", len(raw_df))
