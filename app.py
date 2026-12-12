@@ -9,10 +9,11 @@ import streamlit.components.v1 as components
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, Side
 from openpyxl.worksheet.dimensions import ColumnDimension
+from openpyxl.worksheet.pagebreak import Break
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
-from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Table, TableStyle
 
 st.set_page_config(page_title="Spreadsheet", layout="wide")
 
@@ -175,6 +176,13 @@ def build_attendance_df(
     )
 
 
+def split_into_pages(df: pd.DataFrame, rows_per_page: int) -> list[pd.DataFrame]:
+    if df.empty:
+        return [df]
+    step = max(1, int(rows_per_page))
+    return [df.iloc[i : i + step].copy() for i in range(0, len(df), step)]
+
+
 def apply_border_to_range(ws, min_row: int, min_col: int, max_row: int, max_col: int, border: Border) -> None:
     for r in range(min_row, max_row + 1):
         for c in range(min_col, max_col + 1):
@@ -188,7 +196,8 @@ def to_excel_bytes(
     branch_name: str,
     room_no: str,
     test_header: str,
-    extra_blank_rows: int = 4,
+    rows_per_page: int = 25,
+    extra_blank_rows: int = 0,
 ) -> bytes:
     wb = Workbook()
     ws = wb.active
@@ -212,155 +221,160 @@ def to_excel_bytes(
     align_top_center = Alignment(horizontal="center", vertical="top", wrap_text=True)
     align_top_left = Alignment(horizontal="left", vertical="top", wrap_text=True)
 
-    ws.merge_cells("A1:E1")
-    ws["A1"] = college_name.strip()
-    ws["A1"].font = font_title
-    ws["A1"].alignment = align_center
-    ws.row_dimensions[1].height = 24
-    apply_border_to_range(ws, 1, 1, 1, 5, cell_border)
-
-    ws.merge_cells("A2:E2")
-    ws["A2"] = department_name.strip()
-    ws["A2"].font = font_dept
-    ws["A2"].alignment = align_center
-    ws.row_dimensions[2].height = 22
-    apply_border_to_range(ws, 2, 1, 2, 5, cell_border)
-
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
+    pages = split_into_pages(df, rows_per_page)
+    current_row = 1
 
-    ws["A3"] = "BRANCH:"
-    ws["A3"].font = font_header
-    ws["A3"].alignment = align_left_nowrap
-    ws["A3"].border = branch_left_border
+    for page_idx, page_df in enumerate(pages):
+        r1 = current_row
+        ws.merge_cells(start_row=r1, start_column=1, end_row=r1, end_column=5)
+        ws.cell(row=r1, column=1, value=college_name.strip()).font = font_title
+        ws.cell(row=r1, column=1).alignment = align_center
+        ws.row_dimensions[r1].height = 22
+        apply_border_to_range(ws, r1, 1, r1, 5, cell_border)
 
-    ws["B3"] = branch_name.strip()
-    ws["B3"].font = font_header
-    ws["B3"].alignment = align_right
-    ws["B3"].border = branch_right_border
+        r2 = r1 + 1
+        ws.merge_cells(start_row=r2, start_column=1, end_row=r2, end_column=5)
+        ws.cell(row=r2, column=1, value=department_name.strip()).font = font_dept
+        ws.cell(row=r2, column=1).alignment = align_center
+        ws.row_dimensions[r2].height = 20
+        apply_border_to_range(ws, r2, 1, r2, 5, cell_border)
 
-    ws["C3"] = "ATTENDANCE SHEET"
-    ws["C3"].font = font_sub_header
-    ws["C3"].alignment = align_center
-    ws["C3"].border = cell_border
+        r3 = r1 + 2
+        ws.cell(row=r3, column=1, value="BRANCH-").font = font_header
+        ws.cell(row=r3, column=1).alignment = align_left_nowrap
+        ws.cell(row=r3, column=1).border = branch_left_border
 
-    ws.merge_cells("D3:E3")
-    ws["D3"] = room_text
-    ws["D3"].font = font_sub_header
-    ws["D3"].alignment = align_left
-    apply_border_to_range(ws, 3, 4, 3, 5, cell_border)
-    ws.row_dimensions[3].height = 22
+        ws.cell(row=r3, column=2, value=branch_name.strip()).font = font_header
+        ws.cell(row=r3, column=2).alignment = align_right
+        ws.cell(row=r3, column=2).border = branch_right_border
 
-    ws.merge_cells("A4:A5")
-    ws["A4"] = "Roll\nNo."
-    ws["A4"].font = font_header
-    ws["A4"].alignment = align_top_center
-    apply_border_to_range(ws, 4, 1, 5, 1, cell_border)
+        ws.cell(row=r3, column=3, value="ATTENDANCE SHEET").font = font_sub_header
+        ws.cell(row=r3, column=3).alignment = align_center
+        ws.cell(row=r3, column=3).border = cell_border
 
-    ws.merge_cells("B4:B5")
-    ws["B4"] = "Name of the Student"
-    ws["B4"].font = font_header
-    ws["B4"].alignment = align_top_left
-    apply_border_to_range(ws, 4, 2, 5, 2, cell_border)
+        ws.merge_cells(start_row=r3, start_column=4, end_row=r3, end_column=5)
+        ws.cell(row=r3, column=4, value=room_text).font = font_sub_header
+        ws.cell(row=r3, column=4).alignment = align_left
+        apply_border_to_range(ws, r3, 4, r3, 5, cell_border)
+        ws.row_dimensions[r3].height = 20
 
-    ws.merge_cells("C4:C5")
-    ws["C4"] = "USN"
-    ws["C4"].font = font_header
-    ws["C4"].alignment = align_top_center
-    apply_border_to_range(ws, 4, 3, 5, 3, cell_border)
+        r4 = r1 + 3
+        r5 = r1 + 4
+        ws.merge_cells(start_row=r4, start_column=1, end_row=r5, end_column=1)
+        ws.cell(row=r4, column=1, value="Roll\nNo.").font = font_header
+        ws.cell(row=r4, column=1).alignment = align_top_center
+        apply_border_to_range(ws, r4, 1, r5, 1, cell_border)
 
-    ws.merge_cells("D4:E4")
-    ws["D4"] = test_header.strip()
-    ws["D4"].font = font_sub_header
-    ws["D4"].alignment = align_center
-    apply_border_to_range(ws, 4, 4, 4, 5, cell_border)
+        ws.merge_cells(start_row=r4, start_column=2, end_row=r5, end_column=2)
+        ws.cell(row=r4, column=2, value="Name of the Student").font = font_header
+        ws.cell(row=r4, column=2).alignment = align_top_left
+        apply_border_to_range(ws, r4, 2, r5, 2, cell_border)
 
-    ws["D5"] = "Answer Booklet No"
-    ws["D5"].font = font_sub_header
-    ws["D5"].alignment = align_center
-    ws["D5"].border = cell_border
+        ws.merge_cells(start_row=r4, start_column=3, end_row=r5, end_column=3)
+        ws.cell(row=r4, column=3, value="USN").font = font_header
+        ws.cell(row=r4, column=3).alignment = align_top_center
+        apply_border_to_range(ws, r4, 3, r5, 3, cell_border)
 
-    ws["E5"] = "Signature"
-    ws["E5"].font = font_sub_header
-    ws["E5"].alignment = align_center
-    ws["E5"].border = cell_border
+        ws.merge_cells(start_row=r4, start_column=4, end_row=r4, end_column=5)
+        ws.cell(row=r4, column=4, value=test_header.strip()).font = font_sub_header
+        ws.cell(row=r4, column=4).alignment = align_center
+        apply_border_to_range(ws, r4, 4, r4, 5, cell_border)
 
-    ws.row_dimensions[4].height = 20
-    ws.row_dimensions[5].height = 20
+        ws.cell(row=r5, column=4, value="Answer Booklet No").font = font_sub_header
+        ws.cell(row=r5, column=4).alignment = align_center
+        ws.cell(row=r5, column=4).border = cell_border
 
-    current_row = 6
-    for _, row in df.iterrows():
-        roll_val = row["Roll No."]
-        name_val = row["Name of the Student"]
-        usn_val = row["USN"]
+        ws.cell(row=r5, column=5, value="Signature").font = font_sub_header
+        ws.cell(row=r5, column=5).alignment = align_center
+        ws.cell(row=r5, column=5).border = cell_border
 
-        roll_clean = None
-        if not pd.isna(roll_val) and str(roll_val).strip() != "":
-            roll_clean = int(roll_val) if str(roll_val).strip().isdigit() else str(roll_val).strip()
+        ws.row_dimensions[r4].height = 19
+        ws.row_dimensions[r5].height = 19
 
-        c1 = ws.cell(row=current_row, column=1, value=roll_clean)
-        c1.font = font_entry
-        c1.alignment = align_center
-        c1.border = cell_border
+        current_row = r5 + 1
+        blanks_this_page = max(0, extra_blank_rows) if page_idx == len(pages) - 1 else 0
+        body_row_count = len(page_df) + blanks_this_page
+        entry_height = min(21.0, max(16.0, 520.0 / max(1, body_row_count)))
 
-        c2 = ws.cell(row=current_row, column=2, value=None if pd.isna(name_val) or name_val == "" else str(name_val))
-        c2.font = font_entry
-        c2.alignment = align_left
-        c2.border = cell_border
+        for _, row in page_df.iterrows():
+            roll_val = row["Roll No."]
+            name_val = row["Name of the Student"]
+            usn_val = row["USN"]
 
-        c3 = ws.cell(row=current_row, column=3, value=None if pd.isna(usn_val) or usn_val == "" else str(usn_val))
-        c3.font = font_entry
-        c3.alignment = align_center
-        c3.border = cell_border
+            roll_clean = None
+            if not pd.isna(roll_val) and str(roll_val).strip() != "":
+                roll_clean = int(roll_val) if str(roll_val).strip().isdigit() else str(roll_val).strip()
 
-        c4 = ws.cell(row=current_row, column=4, value=None)
-        c4.font = font_entry
-        c4.alignment = align_center
-        c4.border = cell_border
+            c1 = ws.cell(row=current_row, column=1, value=roll_clean)
+            c1.font = font_entry
+            c1.alignment = align_center
+            c1.border = cell_border
 
-        c5 = ws.cell(row=current_row, column=5, value=None)
-        c5.font = font_entry
-        c5.alignment = align_center
-        c5.border = cell_border
+            c2 = ws.cell(row=current_row, column=2, value=None if pd.isna(name_val) or name_val == "" else str(name_val))
+            c2.font = font_entry
+            c2.alignment = align_left
+            c2.border = cell_border
 
-        ws.row_dimensions[current_row].height = 19
-        current_row += 1
+            c3 = ws.cell(row=current_row, column=3, value=None if pd.isna(usn_val) or usn_val == "" else str(usn_val))
+            c3.font = font_entry
+            c3.alignment = align_center
+            c3.border = cell_border
 
-    for _ in range(max(0, extra_blank_rows)):
-        for col_idx in range(1, 6):
-            c = ws.cell(row=current_row, column=col_idx, value=None)
-            c.font = font_entry
-            c.border = cell_border
-        ws.row_dimensions[current_row].height = 19
-        current_row += 1
+            c4 = ws.cell(row=current_row, column=4, value=None)
+            c4.font = font_entry
+            c4.alignment = align_center
+            c4.border = cell_border
 
-    for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+            c5 = ws.cell(row=current_row, column=5, value=None)
+            c5.font = font_entry
+            c5.alignment = align_center
+            c5.border = cell_border
+
+            ws.row_dimensions[current_row].height = entry_height
+            current_row += 1
+
+        for _ in range(blanks_this_page):
+            for col_idx in range(1, 6):
+                c = ws.cell(row=current_row, column=col_idx, value=None)
+                c.font = font_entry
+                c.border = cell_border
+            ws.row_dimensions[current_row].height = entry_height
+            current_row += 1
+
+        for label in ("No. of Students Present", "No. of Students Absent", "Total"):
+            ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+            lbl_cell = ws.cell(row=current_row, column=1, value=label)
+            lbl_cell.font = font_header
+            lbl_cell.alignment = align_center
+            apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+            ws.row_dimensions[current_row].height = 19
+            current_row += 1
+
         ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
-        lbl_cell = ws.cell(row=current_row, column=1, value=label)
-        lbl_cell.font = font_header
-        lbl_cell.alignment = align_center
+        ws.cell(row=current_row, column=1, value="Name of the Invigilator").font = font_header
+        ws.cell(row=current_row, column=1).alignment = align_center
+
+        ws.cell(row=current_row, column=3, value="Department").font = font_header
+        ws.cell(row=current_row, column=3).alignment = align_center
+
+        ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
+        ws.cell(row=current_row, column=4, value="Signature of the Invigilator").font = font_header
+        ws.cell(row=current_row, column=4).alignment = align_center
+
         apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
-        ws.row_dimensions[current_row].height = 20
+        ws.row_dimensions[current_row].height = 19
         current_row += 1
 
-    ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
-    ws.cell(row=current_row, column=1, value="Name of the Invigilator").font = font_header
-    ws.cell(row=current_row, column=1).alignment = align_center
+        ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
+        ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
+        apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
+        ws.row_dimensions[current_row].height = 24
+        page_end_row = current_row
+        current_row += 1
 
-    ws.cell(row=current_row, column=3, value="Department").font = font_header
-    ws.cell(row=current_row, column=3).alignment = align_center
-
-    ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
-    ws.cell(row=current_row, column=4, value="Signature of the Invigilator").font = font_header
-    ws.cell(row=current_row, column=4).alignment = align_center
-
-    apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
-    ws.row_dimensions[current_row].height = 20
-    current_row += 1
-
-    ws.merge_cells(start_row=current_row, start_column=1, end_row=current_row, end_column=2)
-    ws.merge_cells(start_row=current_row, start_column=4, end_row=current_row, end_column=5)
-    apply_border_to_range(ws, current_row, 1, current_row, 5, cell_border)
-    ws.row_dimensions[current_row].height = 26
+        if page_idx < len(pages) - 1:
+            ws.row_breaks.append(Break(id=page_end_row))
 
     ws.column_dimensions["A"].width = 11.5
     ws.column_dimensions["B"].width = 30
@@ -387,6 +401,10 @@ def to_excel_bytes(
     ws.page_setup.fitToWidth = 1
     ws.page_setup.fitToHeight = 0
     ws.print_options.horizontalCentered = True
+    ws.page_margins.top = 0.4
+    ws.page_margins.bottom = 0.4
+    ws.page_margins.left = 0.4
+    ws.page_margins.right = 0.4
 
     buffer = io.BytesIO()
     wb.save(buffer)
@@ -400,7 +418,8 @@ def to_pdf_bytes(
     branch_name: str,
     room_no: str,
     test_header: str,
-    extra_blank_rows: int = 4,
+    rows_per_page: int = 25,
+    extra_blank_rows: int = 0,
 ) -> bytes:
     buffer = io.BytesIO()
     page_size = A4
@@ -410,8 +429,8 @@ def to_pdf_bytes(
         pagesize=page_size,
         leftMargin=26,
         rightMargin=26,
-        topMargin=24,
-        bottomMargin=24,
+        topMargin=22,
+        bottomMargin=22,
     )
 
     styles = getSampleStyleSheet()
@@ -422,7 +441,7 @@ def to_pdf_bytes(
         fontSize=12.5,
         textColor=colors.black,
         alignment=1,
-        leading=15,
+        leading=14,
     )
     dept_style = ParagraphStyle(
         "DeptCell",
@@ -431,7 +450,7 @@ def to_pdf_bytes(
         fontSize=11.5,
         textColor=colors.black,
         alignment=1,
-        leading=14,
+        leading=13,
     )
     hdr_center = ParagraphStyle(
         "HdrCenter",
@@ -440,7 +459,7 @@ def to_pdf_bytes(
         fontSize=10,
         textColor=colors.black,
         alignment=1,
-        leading=12.5,
+        leading=12,
     )
     hdr_left = ParagraphStyle(
         "HdrLeft",
@@ -449,7 +468,7 @@ def to_pdf_bytes(
         fontSize=10.5,
         textColor=colors.black,
         alignment=0,
-        leading=13,
+        leading=12.5,
     )
     hdr_right = ParagraphStyle(
         "HdrRight",
@@ -458,28 +477,29 @@ def to_pdf_bytes(
         fontSize=10.5,
         textColor=colors.black,
         alignment=2,
-        leading=13,
+        leading=12.5,
     )
     entry_center = ParagraphStyle(
         "EntryCenter",
         parent=styles["Normal"],
         fontName="Times-Roman",
-        fontSize=10,
+        fontSize=9.5,
         textColor=colors.black,
         alignment=1,
-        leading=12,
+        leading=11,
     )
     entry_left = ParagraphStyle(
         "EntryLeft",
         parent=styles["Normal"],
         fontName="Times-Roman",
-        fontSize=10,
+        fontSize=9.5,
         textColor=colors.black,
         alignment=0,
-        leading=12,
+        leading=11,
     )
 
     usable_width = page_size[0] - doc.leftMargin - doc.rightMargin
+    usable_height = page_size[1] - doc.topMargin - doc.bottomMargin - 14
     col_widths = [
         usable_width * 0.08,
         usable_width * 0.30,
@@ -487,131 +507,140 @@ def to_pdf_bytes(
         usable_width * 0.22,
         usable_width * 0.18,
     ]
-
     branch_inner_width = col_widths[0] + col_widths[1] - 8
-    branch_cell = Table(
-        [[Paragraph("BRANCH-", hdr_left), Paragraph(xml_escape(branch_name.strip()), hdr_right)]],
-        colWidths=[branch_inner_width * 0.45, branch_inner_width * 0.55],
-    )
-    branch_cell.setStyle(
-        TableStyle(
-            [
-                ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-                ("TOPPADDING", (0, 0), (-1, -1), 0),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ]
-        )
-    )
-
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
 
-    table_data = [
-        [Paragraph(xml_escape(college_name.strip()), title_style), "", "", "", ""],
-        [Paragraph(xml_escape(department_name.strip()), dept_style), "", "", "", ""],
-        [
-            branch_cell,
-            "",
-            Paragraph("ATTENDANCE SHEET", hdr_center),
-            Paragraph(xml_escape(room_text), hdr_left),
-            "",
-        ],
-        [
-            Paragraph("Roll<br/>No.", hdr_center),
-            Paragraph("Name of the Student", hdr_left),
-            Paragraph("USN", hdr_center),
-            Paragraph(xml_escape(test_header.strip()), hdr_center),
-            "",
-        ],
-        [
-            "",
-            "",
-            "",
-            Paragraph("Answer Booklet No", hdr_center),
-            Paragraph("Signature", hdr_center),
-        ],
-    ]
+    pages = split_into_pages(df, rows_per_page)
+    elements = []
 
-    for _, row in df.iterrows():
-        roll_s = "" if pd.isna(row["Roll No."]) else str(row["Roll No."])
-        name_s = "" if pd.isna(row["Name of the Student"]) else str(row["Name of the Student"])
-        usn_s = "" if pd.isna(row["USN"]) else str(row["USN"])
+    for page_idx, page_df in enumerate(pages):
+        branch_cell = Table(
+            [[Paragraph("BRANCH-", hdr_left), Paragraph(xml_escape(branch_name.strip()), hdr_right)]],
+            colWidths=[branch_inner_width * 0.45, branch_inner_width * 0.55],
+        )
+        branch_cell.setStyle(
+            TableStyle(
+                [
+                    ("LEFTPADDING", (0, 0), (-1, -1), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+                    ("TOPPADDING", (0, 0), (-1, -1), 0),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ]
+            )
+        )
+
+        table_data = [
+            [Paragraph(xml_escape(college_name.strip()), title_style), "", "", "", ""],
+            [Paragraph(xml_escape(department_name.strip()), dept_style), "", "", "", ""],
+            [
+                branch_cell,
+                "",
+                Paragraph("ATTENDANCE SHEET", hdr_center),
+                Paragraph(xml_escape(room_text), hdr_left),
+                "",
+            ],
+            [
+                Paragraph("Roll<br/>No.", hdr_center),
+                Paragraph("Name of the Student", hdr_left),
+                Paragraph("USN", hdr_center),
+                Paragraph(xml_escape(test_header.strip()), hdr_center),
+                "",
+            ],
+            [
+                "",
+                "",
+                "",
+                Paragraph("Answer Booklet No", hdr_center),
+                Paragraph("Signature", hdr_center),
+            ],
+        ]
+
+        for _, row in page_df.iterrows():
+            roll_s = "" if pd.isna(row["Roll No."]) else str(row["Roll No."])
+            name_s = "" if pd.isna(row["Name of the Student"]) else str(row["Name of the Student"])
+            usn_s = "" if pd.isna(row["USN"]) else str(row["USN"])
+            table_data.append(
+                [
+                    Paragraph(xml_escape(roll_s), entry_center),
+                    Paragraph(xml_escape(name_s), entry_left),
+                    Paragraph(xml_escape(usn_s), entry_center),
+                    "",
+                    "",
+                ]
+            )
+
+        blanks_this_page = max(0, extra_blank_rows) if page_idx == len(pages) - 1 else 0
+        for _ in range(blanks_this_page):
+            table_data.append(["", "", "", "", ""])
+
+        footer_start = len(table_data)
+        table_data.append([Paragraph("No. of Students Present", hdr_center), "", "", "", ""])
+        table_data.append([Paragraph("No. of Students Absent", hdr_center), "", "", "", ""])
+        table_data.append([Paragraph("Total", hdr_center), "", "", "", ""])
         table_data.append(
             [
-                Paragraph(xml_escape(roll_s), entry_center),
-                Paragraph(xml_escape(name_s), entry_left),
-                Paragraph(xml_escape(usn_s), entry_center),
+                Paragraph("Name of the Invigilator", hdr_center),
                 "",
+                Paragraph("Department", hdr_center),
+                Paragraph("Signature of the Invigilator", hdr_center),
                 "",
             ]
         )
-
-    for _ in range(max(0, extra_blank_rows)):
         table_data.append(["", "", "", "", ""])
 
-    footer_start = len(table_data)
-    table_data.append([Paragraph("No. of Students Present", hdr_center), "", "", "", ""])
-    table_data.append([Paragraph("No. of Students Absent", hdr_center), "", "", "", ""])
-    table_data.append([Paragraph("Total", hdr_center), "", "", "", ""])
-    table_data.append(
-        [
-            Paragraph("Name of the Invigilator", hdr_center),
-            "",
-            Paragraph("Department", hdr_center),
-            Paragraph("Signature of the Invigilator", hdr_center),
-            "",
+        header_heights = [22, 20, 20, 18, 18]
+        footer_heights = [19, 19, 19, 19, 26]
+        body_count = len(page_df) + blanks_this_page
+        fixed_h = sum(header_heights) + sum(footer_heights)
+        entry_h = min(21.5, max(14.5, (usable_height - fixed_h) / max(1, body_count)))
+
+        row_heights = header_heights + [entry_h] * body_count + footer_heights
+
+        style_cmds = [
+            ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
+            ("SPAN", (0, 0), (4, 0)),
+            ("SPAN", (0, 1), (4, 1)),
+            ("SPAN", (0, 2), (1, 2)),
+            ("SPAN", (3, 2), (4, 2)),
+            ("SPAN", (0, 3), (0, 4)),
+            ("SPAN", (1, 3), (1, 4)),
+            ("SPAN", (2, 3), (2, 4)),
+            ("SPAN", (3, 3), (4, 3)),
+            ("SPAN", (0, footer_start), (1, footer_start)),
+            ("SPAN", (0, footer_start + 1), (1, footer_start + 1)),
+            ("SPAN", (0, footer_start + 2), (1, footer_start + 2)),
+            ("SPAN", (0, footer_start + 3), (1, footer_start + 3)),
+            ("SPAN", (3, footer_start + 3), (4, footer_start + 3)),
+            ("SPAN", (0, footer_start + 4), (1, footer_start + 4)),
+            ("SPAN", (3, footer_start + 4), (4, footer_start + 4)),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("VALIGN", (0, 3), (2, 4), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ]
-    )
-    table_data.append(["", "", "", "", ""])
 
-    row_heights = (
-        [22, 20, 20, 18, 18]
-        + [None] * len(df)
-        + [18] * max(0, extra_blank_rows)
-        + [19, 19, 19, 19, 26]
-    )
+        table = Table(table_data, colWidths=col_widths, rowHeights=row_heights)
+        table.setStyle(TableStyle(style_cmds))
+        elements.append(table)
 
-    style_cmds = [
-        ("GRID", (0, 0), (-1, -1), 0.6, colors.black),
-        ("SPAN", (0, 0), (4, 0)),
-        ("SPAN", (0, 1), (4, 1)),
-        ("SPAN", (0, 2), (1, 2)),
-        ("SPAN", (3, 2), (4, 2)),
-        ("SPAN", (0, 3), (0, 4)),
-        ("SPAN", (1, 3), (1, 4)),
-        ("SPAN", (2, 3), (2, 4)),
-        ("SPAN", (3, 3), (4, 3)),
-        ("SPAN", (0, footer_start), (1, footer_start)),
-        ("SPAN", (0, footer_start + 1), (1, footer_start + 1)),
-        ("SPAN", (0, footer_start + 2), (1, footer_start + 2)),
-        ("SPAN", (0, footer_start + 3), (1, footer_start + 3)),
-        ("SPAN", (3, footer_start + 3), (4, footer_start + 3)),
-        ("SPAN", (0, footer_start + 4), (1, footer_start + 4)),
-        ("SPAN", (3, footer_start + 4), (4, footer_start + 4)),
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("VALIGN", (0, 3), (2, 4), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
-        ("LEFTPADDING", (0, 0), (-1, -1), 4),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-    ]
+        if page_idx < len(pages) - 1:
+            elements.append(PageBreak())
 
-    table = Table(table_data, colWidths=col_widths, rowHeights=row_heights, repeatRows=5)
-    table.setStyle(TableStyle(style_cmds))
-
-    doc.build([table])
+    doc.build(elements)
     return buffer.getvalue()
 
 
-def build_sheet_html(
-    df: pd.DataFrame,
+def build_single_page_html(
+    page_df: pd.DataFrame,
     college_name: str,
     department_name: str,
     branch_name: str,
     room_no: str,
     test_header: str,
-    extra_blank_rows: int = 4,
+    extra_blank_rows: int = 0,
 ) -> str:
     safe_branch_val = html.escape(branch_name.strip())
     room_text = f"ROOM No: {room_no.strip()}" if room_no.strip() else "ROOM No:"
@@ -642,7 +671,7 @@ def build_sheet_html(
         ),
     ]
 
-    for _, row in df.iterrows():
+    for _, row in page_df.iterrows():
         roll_s = html.escape("" if pd.isna(row["Roll No."]) else str(row["Roll No."]))
         name_s = html.escape("" if pd.isna(row["Name of the Student"]) else str(row["Name of the Student"]))
         usn_s = html.escape("" if pd.isna(row["USN"]) else str(row["USN"]))
@@ -680,7 +709,54 @@ def build_sheet_html(
     return f"<table class='att-table'>{''.join(rows_html)}</table>"
 
 
+def build_paginated_html(
+    df: pd.DataFrame,
+    college_name: str,
+    department_name: str,
+    branch_name: str,
+    room_no: str,
+    test_header: str,
+    rows_per_page: int = 25,
+    extra_blank_rows: int = 0,
+    show_page_labels: bool = False,
+) -> str:
+    pages = split_into_pages(df, rows_per_page)
+    total_pages = len(pages)
+    blocks = []
+    for idx, page_df in enumerate(pages):
+        blanks = max(0, extra_blank_rows) if idx == total_pages - 1 else 0
+        page_table = build_single_page_html(
+            page_df,
+            college_name,
+            department_name,
+            branch_name,
+            room_no,
+            test_header,
+            blanks,
+        )
+        label_html = (
+            f"<div class='page-label'>Page {idx + 1} of {total_pages} ({len(page_df)} students)</div>"
+            if show_page_labels and total_pages > 1
+            else ""
+        )
+        blocks.append(f"<div class='sheet-page'>{label_html}{page_table}</div>")
+    return "".join(blocks)
+
+
 SHEET_CSS = """
+.sheet-page {
+    margin-bottom: 20px;
+}
+.sheet-page:last-child {
+    margin-bottom: 0;
+}
+.page-label {
+    font-family: Arial, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    color: #374151;
+    margin-bottom: 6px;
+}
 table.att-table {
     width: 100%;
     border-collapse: collapse;
@@ -756,16 +832,19 @@ def render_print_button(
     branch_name: str,
     room_no: str,
     test_header: str,
-    extra_blank_rows: int = 4,
+    rows_per_page: int = 25,
+    extra_blank_rows: int = 0,
 ) -> None:
-    table_html = build_sheet_html(
+    pages_html = build_paginated_html(
         df,
         college_name,
         department_name,
         branch_name,
         room_no,
         test_header,
+        rows_per_page,
         extra_blank_rows,
+        show_page_labels=False,
     )
 
     print_component = f"""
@@ -779,18 +858,32 @@ def render_print_button(
         .print-btn:hover {{ background-color: #111827; }}
         .print-area {{ display: none; }}
         {SHEET_CSS}
+        @page {{
+            size: A4 portrait;
+            margin: 8mm;
+        }}
         @media print {{
             .no-print {{ display: none !important; }}
             .print-area {{ display: block !important; }}
-            table.att-table th, table.att-table td {{ padding: 4px 6px !important; }}
-            table.att-table td {{ font-size: 12px; }}
-            table.att-table th.title-row {{ font-size: 15px; }}
-            table.att-table th.dept-row {{ font-size: 14px; }}
+            .sheet-page {{
+                margin-bottom: 0 !important;
+                page-break-after: always;
+                break-after: page;
+            }}
+            .sheet-page:last-child {{
+                page-break-after: auto;
+                break-after: auto;
+            }}
+            table.att-table th, table.att-table td {{ padding: 3px 6px !important; }}
+            table.att-table td {{ font-size: 11.5px; line-height: 1.25; }}
+            table.att-table th.title-row {{ font-size: 14.5px; }}
+            table.att-table th.dept-row {{ font-size: 13.5px; }}
             table.att-table th.branch-cell,
             table.att-table th.hdr-center,
             table.att-table th.hdr-left,
             table.att-table th.hdr-top-center,
-            table.att-table th.hdr-top-left {{ font-size: 12px; }}
+            table.att-table th.hdr-top-left {{ font-size: 11.5px; }}
+            table.att-table tr.sig-row td {{ height: 24px; }}
         }}
     </style>
 
@@ -798,7 +891,7 @@ def render_print_button(
         <button class="print-btn" onclick="window.print()">Print Table</button>
     </div>
     <div class="print-area">
-        {table_html}
+        {pages_html}
     </div>
     """
     components.html(print_component, height=45)
@@ -943,10 +1036,11 @@ with st.sidebar:
     st.header("2. Sheet Header Details")
     college_name = st.text_input("College Name", value="R.V. COLLEGE OF ENGINEERING")
     department_name = st.text_input("Department Name", value="DEPARTMENT OF CHEMISTRY")
-    branch_name = st.text_input("Branch", value="", placeholder="Enter Branch")
-    room_no = st.text_input("Room No", value="", placeholder="Enter Room No.")
-    test_header = st.text_input("Test & Date Header", value="", placeholder="Enter Text Name and Date")
-    extra_blank_rows = st.number_input("Extra Blank Rows", min_value=0, max_value=30, value=4, step=1)
+    branch_name = st.text_input("Branch (Optional)", value="", placeholder="e.g., CSE")
+    room_no = st.text_input("Room No (Optional)", value="", placeholder="e.g., 101")
+    test_header = st.text_input("Test & Date Header", value="Test -I, Date:14.10.2026")
+    rows_per_page = st.number_input("Student Rows per Page", min_value=5, max_value=45, value=25, step=1)
+    extra_blank_rows = st.number_input("Extra Blank Rows (Last Page)", min_value=0, max_value=20, value=0, step=1)
 
     st.header("3. Column Mapping")
     roll_options = ["[Auto 1, 2, 3...]"] + all_columns
@@ -985,7 +1079,7 @@ with q3:
     stop_range = st.text_input(
         "Stop Range",
         key="range_stop",
-        placeholder="e.g., 20, RVCE26BAI050, M",
+        placeholder="e.g., 25, RVCE26BAI050, M",
     )
 
 range_matched: list[int] = []
@@ -1005,10 +1099,13 @@ render_basket_action_bar(range_matched, "range", f"{range_field} Range")
 st.divider()
 st.subheader("2. Selection Basket & Attendance Sheet Preview")
 
+selected_count = len(st.session_state.basket_indices)
+total_pages = max(1, (selected_count + int(rows_per_page) - 1) // int(rows_per_page)) if selected_count else 0
+
 m1, m2, m3 = st.columns(3)
 m1.metric("Total Rows in File", len(raw_df))
-m2.metric("Selected Students", len(st.session_state.basket_indices))
-m3.metric("Extra Blank Rows", int(extra_blank_rows))
+m2.metric("Selected Students", selected_count)
+m3.metric("Total Pages", total_pages)
 
 ctrl1, ctrl2, ctrl3, ctrl4, ctrl5 = st.columns([1, 1, 1, 1, 1.5])
 ctrl1.button(
@@ -1075,14 +1172,16 @@ if edit_basket:
         args=(rows_to_drop, "Basket Editor"),
     )
 else:
-    preview_html = build_sheet_html(
+    preview_html = build_paginated_html(
         attendance_df,
         college_name,
         department_name,
         branch_name,
         room_no,
         test_header,
+        int(rows_per_page),
         int(extra_blank_rows),
+        show_page_labels=True,
     )
     st.markdown(
         f"<style>{SHEET_CSS}</style><div style='background:#ffffff; padding:14px; border-radius:6px; overflow-x:auto;'>{preview_html}</div>",
@@ -1109,6 +1208,7 @@ with c1:
             branch_name,
             room_no,
             test_header,
+            int(rows_per_page),
             int(extra_blank_rows),
         ),
         file_name=f"{base_filename}.xlsx",
@@ -1126,6 +1226,7 @@ with c2:
             branch_name,
             room_no,
             test_header,
+            int(rows_per_page),
             int(extra_blank_rows),
         ),
         file_name=f"{base_filename}.pdf",
@@ -1141,5 +1242,6 @@ with c3:
         branch_name,
         room_no,
         test_header,
+        int(rows_per_page),
         int(extra_blank_rows),
     )
